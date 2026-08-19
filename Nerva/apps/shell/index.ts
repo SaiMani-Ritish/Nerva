@@ -5,6 +5,7 @@
 export { NervaShell } from "./shell.js";
 export { Renderer } from "./renderer.js";
 export * from "./ansi.js";
+export * from "./banner.js";
 export type {
   ShellConfig,
   ShellState,

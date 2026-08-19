@@ -6,7 +6,7 @@
 import "dotenv/config";
 
 import { loadConfig, createLogger, LogLevel, type NervaConfig } from "../../core/config/index.js";
-import { NervaShell } from "../../apps/shell/index.js";
+import { NervaShell, getBannerString } from "../../apps/shell/index.js";
 import { Kernel } from "../../core/kernel/kernel.js";
 import { ToolRegistryImpl } from "../../core/tools/registry.js";
 import { createTools } from "../../core/tools/index.js";
@@ -175,6 +175,7 @@ async function createModelAdapter(_config: NervaConfig): Promise<ModelAdapterRes
  * Show help
  */
 async function helpCommand(_args: string[]): Promise<void> {
+  console.log("\n" + getBannerString());
   console.log(`
 Nerva - LLM-native Agent Runtime
 
@@ -214,7 +215,8 @@ For more information, visit: https://github.com/nerva-project/nerva
  * Show version
  */
 async function versionCommand(_args: string[]): Promise<void> {
-  console.log("Nerva v0.1.0");
+  console.log("\n" + getBannerString() + "\n");
+  console.log("Nerva v0.2.0");
   console.log(`Node.js ${process.version}`);
   console.log(`Platform: ${process.platform} ${process.arch}`);
 }

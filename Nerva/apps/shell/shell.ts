@@ -9,6 +9,7 @@ import type { Kernel } from "../../core/kernel/kernel.js";
 import type { Context } from "../../core/kernel/types.js";
 import { Renderer } from "./renderer.js";
 import { fg, colorize, style } from "./ansi.js";
+import { getBannerLines, getExitBannerString } from "./banner.js";
 import type {
   ShellConfig,
   ShellState,
@@ -83,7 +84,17 @@ export class NervaShell {
     // Initial render
     this.render();
 
-    // Welcome message
+    // ASCII Art Banner & Welcome message
+    const bannerLines = getBannerLines();
+    for (const line of bannerLines) {
+      this.addOutput({
+        type: "info",
+        content: line,
+        timestamp: Date.now(),
+      });
+    }
+    this.addOutput({ type: "text", content: "", timestamp: Date.now() });
+
     this.addOutput({
       type: "info",
       content: colorize("Welcome to Nerva Shell", fg.cyan, undefined, [style.bold]),
@@ -160,7 +171,8 @@ export class NervaShell {
     }
     this.renderer.clear();
     this.renderer.showCursor();
-    console.log("Goodbye!");
+    console.log("\n" + getExitBannerString());
+    console.log(colorize("Thank you for using Nerva. Goodbye!\n", fg.cyan, undefined, [style.bold]));
   }
 
   /**
