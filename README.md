@@ -1,6 +1,6 @@
 # Nerva
 
-**An LLM-native Agent Runtime** — Uses an OS-inspired architecture where the LLM acts as a kernel, context is memory, tools are devices, and agents are applications.
+**An LLM-native agent harness** for safely planning, routing, executing, and observing tool-using AI workflows. Its Kernel translates natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org/)
@@ -8,7 +8,7 @@
 
 ## Why Nerva?
 
-I don't like how traditional interfaces force you through windows, menus, and mouse clicks. Nerva lets you express intent directly through natural language — the LLM kernel parses what you want and orchestrates the right tools and agents to make it happen. Typing-first, keyboard-driven, no GUI friction.
+I don't like how traditional interfaces force you through windows, menus, and mouse clicks. Nerva lets your express intent to agents directly through natural language — the Nerva Kernel parses what you want and orchestrates the right tools and specialist agents to make it happen. Typing-first, keyboard-driven, no GUI friction.
 
 ---
 
@@ -49,50 +49,26 @@ pnpm start
 
 ## Architecture
 
-Nerva uses an OS-inspired architecture with an LLM at the core:
+Nerva is structured as a policy-governed harness architecture:
 
-```
-┌─────────────────────────────────────────────────────┐
-│                    User Input                       │
-│                  (Natural Language)                 │
-└─────────────────┬───────────────────────────────────┘
-                  │
-                  ▼
-┌─────────────────────────────────────────────────────┐
-│              LLM Kernel (Core)                      │
-│  • Intent Detection                                 │
-│  • Plan Generation                                  │
-│  • Routing & Orchestration                          │
-│  • Memory Management (Context Window)               │
-└─────────────────┬───────────────────────────────────┘
-                  │
-        ┌─────────┼─────────┐
-        │         │         │
-        ▼         ▼         ▼
-    ┌───────┐ ┌───────┐ ┌─────────┐
-    │ Tools │ │Agents │ │ Memory  │
-    │(15    │ │(Plan, │ │(Vector, │
-    │ total)│ │ Exec, │ │ Context,│
-    │       │ │ Summ) │ │ Logger) │
-    └───────┘ └───────┘ └─────────┘
-```
+![Nerva Flow Diagram](Nerva_Flow_Diagram.png)
 
-| OS Metaphor | Nerva |
-|-------------|-------|
-| CPU executes code | LLM interprets intent |
-| RAM stores data | Context window is memory |
-| System calls | Tool invocations |
-| Applications | Agents |
-| Files | Knowledge |
+| Harness Concept | Nerva Implementation |
+|-----------------|----------------------|
+| Harness Control Plane | Nerva Kernel (Intent routing & task state) |
+| Session Memory | Context window with token budget & vector store |
+| Governed Capabilities | 15 tool providers & system adapters |
+| Specialist Workers | Planner, Executor, and Summarizer agents |
+| Governance & Policy | Allowlists, execution limits, approval rules |
 
 ### Core Concepts
 
-- **LLM as kernel** — The language model is the central orchestrator
-- **Context window as memory** — Active working memory with token budgets
-- **Tool calls as device drivers** — Controlled access to 15 system capabilities
-- **Agents as applications** — Planner, Executor, and Summarizer for complex tasks
-- **Prompts as system contracts** — Well-defined interfaces between components
-- **Model adapters** — Unified interface for Ollama (local) and cloud providers
+- **Nerva Kernel** — Control plane responsible for intent interpretation, routing, lifecycle coordination, and policy checks
+- **Context & Memory** — Active session context with token budget management and long-term retrieval
+- **Governed Tools** — Controlled capability providers (filesystem, web, process, git, docker, database, etc.)
+- **Specialist Agents** — Worker agents (Planner, Executor, Summarizer) for complex multi-step tasks
+- **Policies & Guardrails** — Execution limits, approval requirements, and security allowlists
+- **Model Adapters** — Unified interface for Ollama (local) and cloud model providers
 
 ---
 
@@ -172,7 +148,7 @@ config/
 
 ```
 Nerva/
-├── core/                 # Runtime core
+├── core/                 # Harness core / control plane
 │   ├── kernel/           # Intent parsing, routing, orchestration
 │   ├── memory/           # Context manager, vector store, logger
 │   ├── tools/            # 15 tool implementations

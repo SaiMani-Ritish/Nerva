@@ -1,10 +1,10 @@
-# From Apps to Intents: Building an LLM-Native Agent Runtime
+# From Apps to Intents: Building an LLM-Native Agent Harness
 
 ## Introduction
 
-For decades, operating systems have been built around the same core abstractions: files, processes, memory, and devices. User interfaces have evolved from command lines to GUIs to touch interfaces, but the fundamental model remains unchanged. What if we reimagined the OS with language as the primary interface and an LLM as the kernel?
+For decades, applications have forced users through rigid interfaces, menus, and fragmented workflows. What if we built a harness where language is the primary interface and a governing Kernel routes intent into safe, multi-step execution across models, tools, and specialist agents?
 
-This is the motivation behind Nerva: an agent runtime where you express **intent** rather than navigate **applications**.
+This is the motivation behind Nerva: an LLM-native agent harness where you express **intent** rather than navigate **applications**.
 
 ## The Problem with Traditional OS Design
 
@@ -49,21 +49,17 @@ Research shows that expert users prefer keyboard interfaces because they:
 - Enable muscle memory
 - Support composability
 
-## LLM-Native Architecture
+## LLM-Native Harness Architecture
 
-### Mapping OS Primitives to LLM Constructs
+### Mapping Traditional Primitives to Harness Constructs
 
-| Traditional OS | LLM-Native Runtime |
-|----------------|---------------|
-| Kernel | LLM (intent router) |
-| RAM | Context window |
-| Disk | Vector store + files |
-| Device drivers | Tool adapters |
-| Applications | Specialized agents |
-| System calls | Tool calls |
-| APIs | Prompt contracts |
-| Processes | Conversation threads |
-| Scheduling | Token budget management |
+| Harness Concept | Nerva Implementation |
+|-----------------|----------------------|
+| Control Plane | Nerva Kernel (Intent routing & policy engine) |
+| Session Memory | Context window & retrieval memory |
+| Governed Capabilities | Tool providers (filesystem, web, process, git, docker) |
+| Specialist Workers | Planner, Executor, and Summarizer agents |
+| Governance | Allowlists, execution limits, approval workflows |
 
 ### LLM as Kernel
 
@@ -139,7 +135,7 @@ LLM Kernel: {
   }
 }
   ↓
-Tool Execution: "# Nerva\n\nAn LLM-native Agent Runtime..."
+Tool Execution: "# Nerva\n\nAn LLM-native agent harness..."
 ```
 
 ### Prompts as APIs
@@ -680,9 +676,9 @@ Nerva represents a fundamental shift in OS design:
 **From**: Manual workflow orchestration
 **To**: LLM-driven planning and execution
 
-The result is a runtime that feels less like navigating a hierarchy of folders and windows, and more like having a conversation with an intelligent assistant that can actually **do** things.
+The result is an agent harness that feels less like navigating a hierarchy of folders and windows, and more like having a conversation with an intelligent system that can safely and governedly execute multi-step workflows.
 
-This is the future of computing: not smarter applications, but a smarter agent runtime that understands your intent and makes it happen.
+This is the future of human-AI collaboration: an LLM-native agent harness that interprets your intent and coordinates the work safely.
 
 ---
 

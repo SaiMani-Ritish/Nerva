@@ -1,6 +1,6 @@
 # Nerva
 
-**An LLM-native Agent Runtime** — Uses an OS-inspired architecture where the LLM acts as a kernel, context is memory, tools are devices, and agents are applications.
+**An LLM-native agent harness** for safely planning, routing, executing, and observing tool-using AI workflows. Its Kernel translates natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org/)
@@ -67,22 +67,22 @@ node dist/packages/cli/index.js
 
 ## What is Nerva?
 
-Nerva is an agent runtime that uses an OS-inspired architecture with an LLM at its core:
+Nerva is an LLM-native agent harness. Its Kernel translates natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents:
 
-| OS Metaphor | Nerva |
-|-------------|-------|
-| CPU executes code | LLM interprets intent |
-| RAM stores data | Context window is memory |
-| System calls | Tool invocations |
-| Applications | Agents |
-| Files | Knowledge |
+| Harness Concept | Nerva Implementation |
+|-----------------|----------------------|
+| Control Plane | Nerva Kernel (Intent interpretation, routing & task state) |
+| Session Memory | Context window with token budget & vector store |
+| Governed Capabilities | 15 tool providers & system adapters |
+| Specialist Workers | Planner, Executor, and Summarizer agents |
+| Governance & Policy | Allowlists, execution limits, approval rules |
 
 ### Core Concepts
 
-- **Kernel** — The LLM that interprets user intent and orchestrates execution
-- **Tools** — 15 capabilities including filesystem, web, git, code analysis, and more
-- **Agents** — Planner, Executor, and Summarizer that handle complex tasks
-- **Memory** — Context management with automatic summarization
+- **Nerva Kernel** — Control plane responsible for intent interpretation, routing, lifecycle coordination, and policy checks
+- **Tools** — 15 capability providers including filesystem, web, git, docker, and code analysis
+- **Agents** — Planner, Executor, and Summarizer specialist workers for multi-step tasks
+- **Memory** — Session context management with token budget control and long-term retrieval
 
 ---
 
