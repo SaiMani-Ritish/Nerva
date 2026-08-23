@@ -177,7 +177,7 @@ async function createModelAdapter(_config: NervaConfig): Promise<ModelAdapterRes
 async function helpCommand(_args: string[]): Promise<void> {
   console.log("\n" + getBannerString());
   console.log(`
-Nerva - LLM-native Agent Runtime
+Nerva - LLM-native Agent Harness
 
 USAGE:
   nerva <command> [options]

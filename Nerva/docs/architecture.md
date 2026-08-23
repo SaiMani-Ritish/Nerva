@@ -2,11 +2,11 @@
 
 ## Overview
 
-Nerva is an LLM-native agent runtime that uses an OS-inspired architecture. Instead of a traditional kernel managing processes and memory, Nerva's kernel routes natural language intents to tools and agents, managing context windows as its primary memory abstraction.
+Nerva is an LLM-native agent harness for safely planning, routing, executing, and observing tool-using AI workflows. Its Kernel acts as the harness control plane, translating natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents.
 
 ## Core Principles
 
-### LLM as Kernel
+### Nerva Kernel as Control Plane
 
 The language model is the central orchestrator that:
 - Parses natural language input into structured intents
@@ -41,17 +41,17 @@ The language model is the central orchestrator that:
 - Lazy loading of historical context
 - Explicit memory refresh commands
 
-### Tools as Devices
+### Governed Capabilities (Tools & Adapters)
 
-Traditional OS device drivers map to Nerva tools:
+Governed capability providers map to Nerva tools:
 
-| Traditional OS | Nerva Equivalent |
-|----------------|------------------|
-| Filesystem driver | `fs` tool |
-| Network stack | `web` tool |
-| Process manager | `process` tool |
-| Clipboard API | `clipboard` tool |
-| System info | `system` tool |
+| Capability Area | Nerva Tool |
+|-----------------|------------|
+| Filesystem operations | `fs` tool |
+| Network & Web retrieval | `web` tool |
+| Shell Command Execution | `process` tool |
+| Clipboard Access | `clipboard` tool |
+| System Inspection | `system` tool |
 
 **Tool Interface**:
 
@@ -75,9 +75,9 @@ interface ToolResult {
 }
 ```
 
-### Agents as Applications
+### Specialist Workers (Agents)
 
-Traditional applications become specialized agents:
+Task workflows delegate to specialist worker agents:
 
 ```
 ┌──────────────────────────────────────────┐

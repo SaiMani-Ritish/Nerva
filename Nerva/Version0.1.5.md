@@ -1,16 +1,16 @@
 # What is Nerva?
 
-Nerva is an **LLM-native Agent Runtime** — it uses an OS-inspired architecture where:
+Nerva is an **LLM-native Agent Harness** — its Kernel translates natural-language intent into governed, multi-step actions:
 
-| OS Metaphor | Nerva |
+| Harness Concept | Nerva Implementation |
 |---|---|
-| CPU executes code | LLM interprets your intent |
-| RAM stores data | Context window is memory |
-| System calls | Tool invocations |
-| Applications | Agents (Planner, Executor, Summarizer) |
-| Files | Knowledge |
+| Control Plane | Nerva Kernel (Intent interpretation, routing & task state) |
+| Session Memory | Context window with token budget & retrieval store |
+| Governed Capabilities | Tool providers (fs, web, process, git, docker, db, etc.) |
+| Specialist Workers | Agents (Planner, Executor, Summarizer) |
+| Governance & Policy | Allowlists, execution limits, approval rules |
 
-In short: Nerva is an AI-powered agent runtime that orchestrates your tasks — you speak naturally, and it routes your requests to the right tools/agents.
+In short: Nerva is an LLM-native agent harness that orchestrates your tasks — you speak naturally, and the Nerva Kernel routes your requests safely to the right tools and specialist agents.
 
 ---
 

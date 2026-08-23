@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Nerva | The LLM-Native OS</title>
+    <title>Nerva | LLM-Native Agent Harness</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
@@ -253,29 +253,51 @@
 
     <div class="container">
         <section class="hero" style="border-top: none;">
-            <h1>The LLM-Native OS</h1>
-            <p>A typing-first Runtime where the LLM is the kernel, context is memory, and agents are apps. Minimize friction. Maximize flow.</p>
+            <h1>The LLM-Native Agent Harness</h1>
+            <p>A typing-first harness where the Nerva Kernel interprets intent, coordinates agents, governs tools, and maintains context. Minimize friction. Maximize controlled execution.</p>
             <a href="https://github.com/SaiMani-Ritish/nerva" class="cta-button">View Repository</a>
         </section>
 
         <section id="architecture">
             <h2>Architecture</h2>
-            <p>Nerva lets you express intent directly through language, with the LLM routing your commands to the right tools and agents.</p>
+            <p>The Nerva Kernel is the harness control plane: it turns user intent into policy-governed workflows across agents, tools, memory, and model adapters.</p>
             
             <div class="ascii-container">
-                <figure>
-                    <img src="C:/Users/sriha/Downloads/Nreva/Nerva_Flow_Diagram.png" alt="Nerva architecture diagram">
-                    <figcaption style="color:var(--text-secondary); font-size:0.9rem; text-align:center; margin-top:0.5rem;">Architecture diagram</figcaption>
-                </figure>
+                <pre>
+┌────────────────────────────────────────────────────────────────────┐
+│                         User Intent / CLI / UI                     │
+└─────────────────────────────────┬──────────────────────────────────┘
+                                  │
+┌─────────────────────────────────▼──────────────────────────────────┐
+│                            NERVA HARNESS                            │
+│  Policy-governed execution environment for agentic workflows       │
+│                                                                      │
+│  ┌──────────────────────────────────────────────────────────────┐  │
+│  │                         NERVA KERNEL                         │  │
+│  │ Intent parsing · Planning · Routing · Policy · Task state     │  │
+│  └───────────────┬─────────────────┬─────────────────┬──────────┘  │
+│                  │                 │                 │             │
+│      ┌───────────▼──────┐ ┌────────▼────────┐ ┌─────▼──────────┐  │
+│      │ Specialist Agents │ │ Context & Memory │ │ Policy Engine  │  │
+│      │ Planner/Executor/ │ │ Session/Retrieval│ │ Limits/Approvals│ │
+│      │ Summarizer        │ │ Summaries/Logs   │ │ Allowlists     │  │
+│      └───────────┬──────┘ └─────────────────┘ └────────────────┘  │
+│                  │                                                  │
+│      ┌───────────▼──────────────────────────────────────────────┐  │
+│      │                Governed Tools & Adapters                  │  │
+│      │ Files · Web · Process · Git · Docker · Models · Services  │  │
+│      └──────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────────────┘
+                </pre>
             </div>
 
             <div class="grid-2">
                 <div>
                     <h3>Core Concepts</h3>
                     <ul>
-                        <li><strong>LLM as kernel:</strong> The central orchestrator.</li>
-                        <li><strong>Context as memory:</strong> Active working memory buffers.</li>
-                        <li><strong>Tools as drivers:</strong> Controlled system capabilities.</li>
+                        <li><strong>Nerva Kernel:</strong> Harness control plane & intent routing.</li>
+                        <li><strong>Context & Memory:</strong> Working memory buffers & retrieval.</li>
+                        <li><strong>Governed Capabilities:</strong> Controlled tools & adapters.</li>
                     </ul>
                 </div>
                 <div>
