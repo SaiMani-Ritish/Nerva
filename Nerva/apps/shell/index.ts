@@ -14,4 +14,5 @@ export type {
   ThreadInfo,
   CommandPaletteItem,
   OutputChunk,
+  ShellModelInfo,
 } from "./types.js";

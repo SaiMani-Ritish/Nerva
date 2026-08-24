@@ -49,13 +49,83 @@ interface OllamaEmbedResponse {
   embedding: number[];
 }
 
+export interface OllamaModelInfo {
+  name: string;
+  sizeBytes: number;
+  parameterSize?: string;
+  quantization?: string;
+  modifiedAt?: string;
+  family?: string;
+}
+
+interface OllamaTagEntry {
+  name: string;
+  size: number;
+  digest: string;
+  modified_at: string;
+  details?: {
+    family?: string;
+    parameter_size?: string;
+    quantization_level?: string;
+  };
+}
+
+/** Default Ollama model used by Nerva */
+export const DEFAULT_OLLAMA_MODEL = "gemma4";
+
 export class OllamaAdapter implements ModelAdapter {
   private model: string;
   private baseUrl: string;
 
   constructor(config: OllamaAdapterConfig = {}) {
-    this.model = config.model || "qwen2.5:1.5b";
+    this.model = config.model || DEFAULT_OLLAMA_MODEL;
     this.baseUrl = config.baseUrl || "http://localhost:11434";
+  }
+
+  /**
+   * Get the currently configured model name
+   */
+  getModel(): string {
+    return this.model;
+  }
+
+  /**
+   * Switch to a different installed model
+   */
+  setModel(model: string): void {
+    this.model = model;
+  }
+
+  /**
+   * List locally installed models (equivalent of `ollama list`)
+   */
+  async listModels(): Promise<OllamaModelInfo[]> {
+    try {
+      const response = await fetch(`${this.baseUrl}/api/tags`);
+
+      if (!response.ok) {
+        throw new Error(`Ollama error: ${response.status} - ${await response.text()}`);
+      }
+
+      const data = (await response.json()) as { models?: OllamaTagEntry[] };
+
+      return (data.models || []).map((m) => ({
+        name: m.name,
+        sizeBytes: m.size,
+        parameterSize: m.details?.parameter_size,
+        quantization: m.details?.quantization_level,
+        modifiedAt: m.modified_at,
+        family: m.details?.family,
+      }));
+    } catch (error) {
+      if ((error as Error).message.includes("ECONNREFUSED")) {
+        throw new Error(
+          "Ollama not running. Start it with: ollama serve\n" +
+          "Or install from: https://ollama.com/download"
+        );
+      }
+      throw error;
+    }
   }
 
   async generate(prompt: Prompt, options: GenOptions = {}): Promise<LLMOutput> {

@@ -12,6 +12,14 @@ export function getDefaults(): NervaConfig {
     models: {
       models: [
         {
+          name: "gemma4",
+          type: "local",
+          provider: "ollama",
+          modelId: "gemma4",
+          contextSize: 128000,
+          enabled: true,
+        },
+        {
           name: "gpt-4",
           type: "cloud",
           provider: "openai",
@@ -22,7 +30,7 @@ export function getDefaults(): NervaConfig {
         },
       ],
       default: {
-        local: "llama-3-8b",
+        local: "gemma4",
         cloud: "gpt-4",
       },
       fallback: {

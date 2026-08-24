@@ -8,6 +8,16 @@ export interface ShellConfig {
   scratchpadPath?: string;
   theme?: ShellTheme;
   modelName?: string;
+  /** Fetch installed models (e.g. from Ollama) for the model selector */
+  listModels?: () => Promise<ShellModelInfo[]>;
+  /** Switch the active model; throw on failure */
+  onModelSelect?: (modelName: string) => Promise<void>;
+}
+
+export interface ShellModelInfo {
+  name: string;
+  parameterSize?: string;
+  sizeLabel?: string;
 }
 
 export interface ShellTheme {
@@ -47,6 +57,7 @@ export type ShellMode =
   | "input"
   | "command-palette"
   | "thread-selector"
+  | "model-selector"
   | "scratchpad"
   | "help";
 

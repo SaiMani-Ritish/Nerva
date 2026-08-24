@@ -11,8 +11,11 @@ import { Kernel } from "../../core/kernel/kernel.js";
 import { ToolRegistryImpl } from "../../core/tools/registry.js";
 import { createTools } from "../../core/tools/index.js";
 import { MemoryManager } from "../../core/memory/index.js";
-import { OllamaAdapter } from "../../core/models/ollama-adapter.js";
-import type { ModelAdapter } from "../../core/models/types.js";
+import {
+  OllamaAdapter,
+  DEFAULT_OLLAMA_MODEL,
+  type OllamaModelInfo,
+} from "../../core/models/ollama-adapter.js";
 
 const logger = createLogger("cli");
 
@@ -128,14 +131,37 @@ async function runCommand(args: string[]): Promise<void> {
 
   // Create and start shell
   logger.info("Starting shell...");
-  const shell = new NervaShell(kernel, { modelName });
+  const shell = new NervaShell(kernel, {
+    modelName,
+    listModels: async () => {
+      const installed = await modelAdapter.listModels();
+      return installed.map((m) => ({
+        name: m.name,
+        parameterSize: m.parameterSize,
+        sizeLabel: formatSize(m.sizeBytes),
+      }));
+    },
+    onModelSelect: async (name: string) => {
+      const next = new OllamaAdapter({
+        model: name,
+        baseUrl: process.env.OLLAMA_URL || "http://localhost:11434",
+      });
+      const health = await next.checkHealth();
+      if (!health.ok) {
+        throw new Error(health.error || `Model '${name}' is not available`);
+      }
+      kernel.setModelAdapter(next);
+      // Remember the choice for the next session
+      await persistOllamaModel(name);
+    },
+  });
   await shell.start();
 
   logger.info("Nerva stopped");
 }
 
 interface ModelAdapterResult {
-  adapter: ModelAdapter;
+  adapter: OllamaAdapter;
   modelName: string;
 }
 
@@ -143,11 +169,28 @@ interface ModelAdapterResult {
  * Create model adapter based on configuration
  */
 async function createModelAdapter(_config: NervaConfig): Promise<ModelAdapterResult> {
-  // Use Ollama with a fast, small model
-  const model = process.env.OLLAMA_MODEL || "qwen2.5:1.5b";
+  // Use Ollama with Gemma 4 as the default model
+  const model = process.env.OLLAMA_MODEL || DEFAULT_OLLAMA_MODEL;
   const baseUrl = process.env.OLLAMA_URL || "http://localhost:11434";
 
   const adapter = new OllamaAdapter({ model, baseUrl });
+
+  // If the configured model tag isn't installed exactly, fall back to the
+  // closest installed variant of the same model family (e.g. gemma4 -> gemma4:e4b)
+  try {
+    const installed = await adapter.listModels();
+    const exact = installed.some((m) => m.name === model);
+    if (!exact && installed.length > 0) {
+      const base = model.split(":")[0];
+      const variant = installed.find((m) => m.name.split(":")[0] === base);
+      if (variant) {
+        logger.info(`Model '${model}' not installed; using '${variant.name}' instead`);
+        adapter.setModel(variant.name);
+      }
+    }
+  } catch {
+    // Ollama unreachable - handled by the health check below
+  }
 
   // Check if Ollama is running
   const health = await adapter.checkHealth();
@@ -187,8 +230,9 @@ COMMANDS:
   help            Show this help message
   version         Show version information
   config          Show current configuration
+  model list      List configured and installed (Ollama) models
+  model select    Pick a model interactively: nerva model select [name]
   model pull      Download a model
-  model list      List available models
 
 RUN OPTIONS:
   -c, --config <dir>    Configuration directory (default: ./config)
@@ -205,7 +249,10 @@ EXAMPLES:
   nerva                 Start shell with default config
   nerva run -l debug    Start with debug logging
   nerva config          Show current configuration
-  nerva model list      List available models
+  nerva model list      List configured + installed Ollama models
+  nerva model select    Interactively choose an installed model
+  nerva model select gemma4:12b
+                        Set a specific model as default
 
 For more information, visit: https://github.com/nerva-project/nerva
 `);
@@ -266,11 +313,55 @@ async function modelCommand(args: string[]): Promise<void> {
     case "list":
       await modelListCommand();
       break;
+    case "select":
+    case "use":
+      await modelSelectCommand(args.slice(1));
+      break;
     case "pull":
       await modelPullCommand(args.slice(1));
       break;
     default:
-      console.log("Usage: nerva model <list|pull> [options]");
+      console.log("Usage: nerva model <list|select|pull> [options]");
+  }
+}
+
+/**
+ * Helper: Get the Ollama adapter for model management
+ */
+function getManagementAdapter(): OllamaAdapter {
+  return new OllamaAdapter({
+    baseUrl: process.env.OLLAMA_URL || "http://localhost:11434",
+  });
+}
+
+/**
+ * Format bytes as human readable size
+ */
+function formatSize(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024 * 1024)).toFixed(1)} TB`;
+  }
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${Math.round(bytes / (1024 * 1024))} MB`;
+  }
+  return `${bytes} B`;
+}
+
+/**
+ * List installed models from the local Ollama instance
+ * (same data source as `ollama list`)
+ */
+async function fetchInstalledModels(): Promise<OllamaModelInfo[]> {
+  const adapter = getManagementAdapter();
+  try {
+    return await adapter.listModels();
+  } catch (error) {
+    console.log(`\n⚠️  Could not reach Ollama: ${(error as Error).message.split("\n")[0]}`);
+    console.log("   Start it with: ollama serve");
+    return [];
   }
 }
 
@@ -279,8 +370,29 @@ async function modelCommand(args: string[]): Promise<void> {
  */
 async function modelListCommand(): Promise<void> {
   const config = await loadConfig();
+  const defaultLocal = process.env.OLLAMA_MODEL || config.models.default.local;
 
-  console.log("\n=== Available Models ===\n");
+  console.log("\n=== Installed Ollama Models ===\n");
+
+  const installed = await fetchInstalledModels();
+  if (installed.length > 0) {
+    for (const model of installed) {
+      const isDefault = model.name === defaultLocal ? " ← default" : "";
+      const details = [
+        model.parameterSize,
+        model.quantization,
+        formatSize(model.sizeBytes),
+      ]
+        .filter(Boolean)
+        .join(", ");
+      console.log(`  ${model.name}${isDefault}`);
+      console.log(`      ${details}`);
+    }
+  } else if (!process.env.OLLAMA_MODEL) {
+    console.log(`  (none found — default remains ${defaultLocal})`);
+  }
+
+  console.log("\n=== Configured Models ===\n");
 
   console.log("Local Models:");
   for (const model of config.models.models.filter((m: { type: string }) => m.type === "local")) {
@@ -304,6 +416,121 @@ async function modelListCommand(): Promise<void> {
       console.log(`      Cost: $${model.costPerToken}/token`);
     }
   }
+
+  console.log(
+    `\nTip: run "nerva model select" to pick an installed model, ` +
+      `or "nerva model pull gemma4:12b" to download one.`
+  );
+}
+
+/**
+ * Select a model interactively (or by name) and persist it to .env
+ */
+async function modelSelectCommand(args: string[]): Promise<void> {
+  const requested = args[0];
+
+  console.log("\n=== Select a Model ===\n");
+
+  const models = await fetchInstalledModels();
+
+  if (models.length === 0) {
+    console.log("\nNo installed models found.");
+    console.log("Pull one first, e.g.: ollama pull gemma4");
+    return;
+  }
+
+  let selected: string | undefined;
+
+  if (requested) {
+    // Direct selection - accept exact match or base-name match
+    selected =
+      models.find((m) => m.name === requested)?.name ??
+      models.find((m) => m.name.startsWith(`${requested}:`))?.name;
+
+    if (!selected) {
+      console.log(`Model "${requested}" is not installed.`);
+      console.log("\nInstalled models:");
+      for (const m of models) {
+        console.log(`  - ${m.name}`);
+      }
+      console.log(`\nTo install it: ollama pull ${requested}`);
+      process.exitCode = 1;
+      return;
+    }
+  } else {
+    // Interactive numbered picker
+    const currentDefault = process.env.OLLAMA_MODEL;
+    console.log("Installed models:\n");
+    models.forEach((m, i) => {
+      const marker =
+        m.name === currentDefault
+          ? colorizeCurrent(m.name)
+          : `  ${i + 1}. ${m.name}`;
+      console.log(marker);
+    });
+
+    selected = await promptForSelection(models);
+    if (!selected) {
+      console.log("\nCancelled.");
+      return;
+    }
+  }
+
+  persistOllamaModel(selected);
+  console.log(`\n✓ Default model set to: ${selected}`);
+  console.log("It will be used next time you run: nerva run");
+}
+
+function colorizeCurrent(name: string): string {
+  return `→ ${name}  (current default)`;
+}
+
+/**
+ * Prompt user to pick one of the models by number, with readline
+ */
+async function promptForSelection(models: OllamaModelInfo[]): Promise<string | undefined> {
+  const readline = await import("readline");
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+
+  return new Promise((resolve) => {
+    rl.question("\nSelect model number (or press Enter to cancel): ", (answer) => {
+      rl.close();
+      const index = parseInt(answer.trim(), 10);
+      if (!Number.isNaN(index) && index >= 1 && index <= models.length) {
+        resolve(models[index - 1].name);
+      } else {
+        resolve(undefined);
+      }
+    });
+  });
+}
+
+/**
+ * Persist OLLAMA_MODEL=<name> into the project .env file
+ */
+async function persistOllamaModel(modelName: string): Promise<void> {
+  const { promises: fs } = await import("fs");
+  const path = await import("path");
+  const envPath = path.join(process.cwd(), ".env");
+
+  let content = "";
+  try {
+    content = await fs.readFile(envPath, "utf-8");
+  } catch {
+    // No .env file yet
+  }
+
+  const line = `OLLAMA_MODEL=${modelName}`;
+  if (/^OLLAMA_MODEL=.*$/m.test(content)) {
+    content = content.replace(/^OLLAMA_MODEL=.*$/m, line);
+  } else {
+    content = content.trimEnd() + (content ? "\n" : "") + `${line}\n`;
+  }
+
+  await fs.writeFile(envPath, content, "utf-8");
 }
 
 /**
@@ -314,19 +541,33 @@ async function modelPullCommand(args: string[]): Promise<void> {
 
   if (!modelName) {
     console.log("Usage: nerva model pull <model-name>");
-    console.log("\nAvailable models to pull:");
-    console.log("  llama-3-8b       - Llama 3 8B (Q4 quantized, ~4GB)");
-    console.log("  llama-3-70b      - Llama 3 70B (Q4 quantized, ~40GB)");
-    console.log("  mistral-7b       - Mistral 7B (Q4 quantized, ~4GB)");
+    console.log("\nRecommended models:");
+    console.log("  gemma4           - Google Gemma 4 (Nerva default)");
+    console.log("  gemma4:e4b       - Gemma 4 Effective 4B (laptops, ~3GB)");
+    console.log("  gemma4:12b       - Gemma 4 12B (~8GB)");
+    console.log("  gemma4:26b       - Gemma 4 26B MoE (~17GB)");
+    console.log("  gemma4:31b       - Gemma 4 31B Dense (~20GB)");
+    console.log("  qwen2.5:1.5b     - Fast small model (~1GB)");
     return;
   }
 
   console.log(`\nPulling model: ${modelName}...`);
-  console.log("\n⚠️  Model downloading is not yet implemented.");
-  console.log("Please download models manually and update config/models.yaml");
-  console.log("\nRecommended sources:");
-  console.log("  - Hugging Face: https://huggingface.co");
-  console.log("  - Ollama: https://ollama.com");
+
+  // Delegate to the ollama CLI so progress bars stream through
+  const { spawn } = await import("child_process");
+  const child = spawn("ollama", ["pull", modelName], { stdio: "inherit", shell: true });
+
+  await new Promise<void>((resolve) => {
+    child.on("close", (code) => {
+      if (code === 0) {
+        console.log(`\n✓ Pulled ${modelName}`);
+        console.log(`Run "nerva model select ${modelName}" to make it the default.`);
+      } else {
+        console.error(`\n✗ Failed to pull ${modelName} (exit code ${code})`);
+      }
+      resolve();
+    });
+  });
 }
 
 /**

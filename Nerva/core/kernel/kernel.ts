@@ -100,6 +100,36 @@ export class Kernel {
   }
 
   /**
+   * Get the current model adapter
+   */
+  getModelAdapter(): ModelAdapter {
+    return this.modelAdapter;
+  }
+
+  /**
+   * Swap the active model adapter at runtime.
+   * Recreates the LLM-backed components (intent parser, planner, summarizer)
+   * so they use the new adapter.
+   */
+  setModelAdapter(adapter: ModelAdapter): void {
+    this.modelAdapter = adapter;
+    this.intentParser = new IntentParser(
+      { availableTools: this.getToolNames() },
+      adapter
+    );
+    this.plannerAgent = new PlannerAgent(adapter);
+    this.summarizerAgent = new SummarizerAgent(adapter);
+
+    if (this.memoryManager) {
+      this.memoryManager.setSummarizer((messages) =>
+        this.summarizerAgent
+          .compressConversation(messages)
+          .then((s) => s.summary)
+      );
+    }
+  }
+
+  /**
    * Main processing loop: parse intent, route, execute, update memory
    */
   async process(input: string, context: Context): Promise<Response> {

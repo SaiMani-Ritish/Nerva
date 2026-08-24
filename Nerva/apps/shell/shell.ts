@@ -16,7 +16,11 @@ import type {
   ThreadInfo,
   CommandPaletteItem,
   OutputChunk,
+  ShellModelInfo,
 } from "./types.js";
+
+type ResolvedShellConfig = Omit<Required<ShellConfig>, "listModels" | "onModelSelect"> &
+  Pick<ShellConfig, "listModels" | "onModelSelect">;
 
 /**
  * Main Nerva Shell class
@@ -31,9 +35,11 @@ export class NervaShell {
   private commandPaletteIndex: number = 0;
   private commandPaletteFilter: string = "";
   private threadSelectorIndex: number = 0;
+  private modelSelectorIndex: number = 0;
+  private modelSelectorModels: ShellModelInfo[] = [];
   private scratchpadContent: string[] = [""];
   private scratchpadCursor: { row: number; col: number } = { row: 0, col: 0 };
-  private config: Required<ShellConfig>;
+  private config: ResolvedShellConfig;
   private isRunning: boolean = false;
 
   constructor(
@@ -53,6 +59,8 @@ export class NervaShell {
         muted: fg.brightBlack,
       },
       modelName: config.modelName ?? "local-model",
+      listModels: config.listModels,
+      onModelSelect: config.onModelSelect,
     };
 
     this.renderer = new Renderer({ showStatusBar: true });
@@ -208,6 +216,9 @@ export class NervaShell {
         break;
       case "thread-selector":
         this.handleThreadSelectorKeypress(key, keyCode);
+        break;
+      case "model-selector":
+        this.handleModelSelectorKeypress(key);
         break;
       case "scratchpad":
         this.handleScratchpadKeypress(key, keyCode);
@@ -375,9 +386,23 @@ export class NervaShell {
 
     // Enter - select
     if (key === "\r" || key === "\n") {
-      if (items[this.commandPaletteIndex]) {
+      const item = items[this.commandPaletteIndex];
+      if (item) {
         this.state.mode = "input";
-        items[this.commandPaletteIndex].action();
+        const result = item.action();
+        // Async actions manage their own mode transitions and rendering
+        if (result instanceof Promise) {
+          result.catch((error) => {
+            this.addOutput({
+              type: "error",
+              content: `Error: ${(error as Error).message}`,
+              timestamp: Date.now(),
+            });
+            this.state.mode = "input";
+            this.render();
+          });
+          return;
+        }
         this.render();
       }
       return;
@@ -466,6 +491,146 @@ export class NervaShell {
       this.render();
       this.renderer.renderThreadSelector(threads, this.threadSelectorIndex, this.state.currentThreadId);
       return;
+    }
+  }
+
+  /**
+   * Handle model selector keypress
+   */
+  private handleModelSelectorKeypress(key: string): void {
+    const models = this.modelSelectorModels;
+
+    // Escape - close
+    if (key === "\x1b") {
+      this.state.mode = "input";
+      this.render();
+      return;
+    }
+
+    // Enter - select model
+    if (key === "\r" || key === "\n") {
+      const selected = models[this.modelSelectorIndex];
+      if (!selected) {
+        this.state.mode = "input";
+        this.render();
+        return;
+      }
+      void this.applySelectedModel(selected.name);
+      return;
+    }
+
+    // Up arrow
+    if (key === "\x1b[A") {
+      this.modelSelectorIndex = Math.max(0, this.modelSelectorIndex - 1);
+      this.render();
+      this.renderer.renderModelSelector(
+        models,
+        this.modelSelectorIndex,
+        this.config.modelName
+      );
+      return;
+    }
+
+    // Down arrow
+    if (key === "\x1b[B") {
+      this.modelSelectorIndex = Math.min(models.length - 1, this.modelSelectorIndex + 1);
+      this.render();
+      this.renderer.renderModelSelector(
+        models,
+        this.modelSelectorIndex,
+        this.config.modelName
+      );
+      return;
+    }
+  }
+
+  /**
+   * Open the model selector overlay (Ctrl+K -> "Select Model")
+   */
+  private async openModelSelector(): Promise<void> {
+    if (!this.config.listModels || !this.config.onModelSelect) {
+      this.addOutput({
+        type: "info",
+        content: "Model selection is not available (no Ollama adapter configured).",
+        timestamp: Date.now(),
+      });
+      this.render();
+      return;
+    }
+
+    // Show loading state while fetching models
+    this.state.mode = "model-selector";
+    this.modelSelectorModels = [];
+    this.modelSelectorIndex = 0;
+    this.render();
+    this.renderer.renderModelSelector([], 0, this.config.modelName, true);
+
+    try {
+      this.modelSelectorModels = await this.config.listModels();
+    } catch (error) {
+      this.state.mode = "input";
+      this.addOutput({
+        type: "error",
+        content: `Could not list models: ${(error as Error).message.split("\n")[0]}`,
+        timestamp: Date.now(),
+      });
+      this.render();
+      return;
+    }
+
+    if (this.modelSelectorModels.length === 0) {
+      this.state.mode = "input";
+      this.addOutput({
+        type: "info",
+        content:
+          "No Ollama models installed. Run: ollama pull gemma4",
+        timestamp: Date.now(),
+      });
+      this.render();
+      return;
+    }
+
+    // Start on the currently active model
+    const currentIndex = this.modelSelectorModels.findIndex(
+      (m) => m.name === this.config.modelName
+    );
+    this.modelSelectorIndex = currentIndex >= 0 ? currentIndex : 0;
+
+    this.render();
+    this.renderer.renderModelSelector(
+      this.modelSelectorModels,
+      this.modelSelectorIndex,
+      this.config.modelName
+    );
+  }
+
+  /**
+   * Switch the active model via the configured callback
+   */
+  private async applySelectedModel(modelName: string): Promise<void> {
+    if (modelName === this.config.modelName) {
+      this.state.mode = "input";
+      this.render();
+      return;
+    }
+
+    try {
+      await this.config.onModelSelect!(modelName);
+      this.config.modelName = modelName;
+      this.addOutput({
+        type: "success",
+        content: `Switched to model: ${modelName}`,
+        timestamp: Date.now(),
+      });
+    } catch (error) {
+      this.addOutput({
+        type: "error",
+        content: `Failed to switch model: ${(error as Error).message}`,
+        timestamp: Date.now(),
+      });
+    } finally {
+      this.state.mode = "input";
+      this.render();
     }
   }
 
@@ -794,6 +959,14 @@ export class NervaShell {
           this.state.mode = "scratchpad";
         },
         category: "Tools",
+      },
+      {
+        id: "select-model",
+        label: "Select Model (Ollama)",
+        action: () => {
+          void this.openModelSelector();
+        },
+        category: "Model",
       },
       {
         id: "show-help",

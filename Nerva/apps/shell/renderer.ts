@@ -4,7 +4,7 @@
  */
 
 import { cursor, screen, fg, bg, style, colorize, padRight, drawBox, textLength } from "./ansi.js";
-import type { ShellState, ThreadInfo, CommandPaletteItem, OutputChunk } from "./types.js";
+import type { ShellState, ThreadInfo, CommandPaletteItem, OutputChunk, ShellModelInfo } from "./types.js";
 
 export interface RendererConfig {
   showStatusBar?: boolean;
@@ -132,6 +132,7 @@ export class Renderer {
       input: "λ",
       "command-palette": "⌘",
       "thread-selector": "⇄",
+      "model-selector": "◆",
       scratchpad: "📝",
       help: "?",
     };
@@ -319,6 +320,69 @@ export class Renderer {
   }
 
   /**
+   * Render model selector
+   */
+  renderModelSelector(
+    models: ShellModelInfo[],
+    selectedIndex: number,
+    currentModel: string,
+    loading: boolean = false
+  ): void {
+    const boxWidth = Math.min(56, this.width - 4);
+    const listCount = loading ? 1 : models.length;
+    const boxHeight = Math.min(listCount + 4, this.height - 6);
+    const startRow = Math.floor((this.height - boxHeight) / 2);
+    const startCol = Math.floor((this.width - boxWidth) / 2);
+
+    const contentLines: string[] = [];
+    contentLines.push(
+      colorize(
+        loading ? "Loading installed models..." : "Select the active model (Enter, Esc to cancel)",
+        fg.brightBlack
+      )
+    );
+    contentLines.push("");
+
+    if (!loading) {
+      for (let i = 0; i < Math.min(models.length, boxHeight - 4); i++) {
+        const model = models[i];
+        const isSelected = i === selectedIndex;
+        const isCurrent = model.name === currentModel;
+
+        let line = "";
+        if (isSelected) {
+          line += colorize("› ", fg.cyan, undefined, [style.bold]);
+        } else {
+          line += "  ";
+        }
+
+        if (isCurrent) {
+          line += colorize("● ", fg.green);
+        } else {
+          line += "○ ";
+        }
+
+        line += model.name;
+        const meta = [model.parameterSize, model.sizeLabel].filter(Boolean).join(", ");
+        if (meta) {
+          line += colorize(` (${meta})`, fg.brightBlack);
+        }
+
+        contentLines.push(line);
+      }
+    }
+
+    const title = `Select Model — ${currentModel}`;
+    const boxLines = drawBox(contentLines, boxWidth, title);
+
+    for (let i = 0; i < boxLines.length; i++) {
+      this.moveTo(startRow + i, startCol);
+      this.write(screen.clearLine);
+      this.write(boxLines[i]);
+    }
+  }
+
+  /**
    * Render scratchpad
    */
   renderScratchpad(content: string[], cursorRow: number, cursorCol: number): void {
@@ -360,6 +424,8 @@ export class Renderer {
       `${colorize("↑/↓", fg.yellow)}     History navigation`,
       `${colorize("Tab", fg.yellow)}     Autocomplete`,
       `${colorize("Esc", fg.yellow)}     Close modal`,
+      "",
+      colorize("Switch models: Ctrl+K -> \"Select Model (Ollama)\"", fg.brightBlack),
       "",
       colorize("Press any key to close", fg.brightBlack),
     ];
