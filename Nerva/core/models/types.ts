@@ -16,6 +16,12 @@ export interface GenOptions {
   temperature?: number;
   stream?: boolean;
   stopSequences?: string[];
+  /** Constrain output to JSON: any object, or a specific JSON Schema */
+  format?: "json" | Record<string, unknown>;
+  /** Called with each piece of text as it is generated, if supported */
+  onToken?: (text: string) => void;
+  /** Cancels the request */
+  signal?: AbortSignal;
 }
 
 export interface LLMOutput {

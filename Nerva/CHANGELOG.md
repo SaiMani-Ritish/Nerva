@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-25
+
+### Added
+- Connect to Ollama from inside Nerva: start it, switch servers, and choose or download models (`/connect`, `/models`, `/pull`)
+- Approval before anything that isn't read-only, with `ask`, `auto` and `readonly` modes
+- Real answers: Nerva reads the results of its steps and answers the question
+- Live steps, streamed answers, and Ctrl+C to cancel
+- Conversation memory for each thread
+- Workflows: `/review`, `/changes`, `/standup`, `/todos`
+- `nerva ask`, `nerva doctor`, `nerva model use`, and workflow commands for scripts
+- Plain commands such as `read package.json` run without a model
+- Real web search, through DuckDuckGo with Wikipedia as a fallback
+- Searching inside files, not just their names
+- Working examples, a demo guide, and tests for the shell, approvals, path guard and Ollama connection
+
+### Changed
+- Redesigned shell: monochrome wordmark, slash commands with completion, scrolling, Unicode input and paste
+- Nerva can read the folder it starts in. Writing is still limited to `allow_roots`
+- Hidden files such as `.env`, and key files, can't be read
+- Shell history moved to `~/.nerva/history`
+
+### Fixed
+- Tools rejected every request because the kernel sent `operation` instead of `action`
+- The filesystem tool denied every path
+- `run node --version` treated the whole line as the program name
+- Linting on Windows
+- Git output over 1 MB failed, and line ending warnings were shown as results
+- `js-yaml` was missing from `package.json`
+
+### Security
+- Links can't be used to leave the allowed folders
+- Private network addresses are blocked, also after redirects
+- Escape codes in files, web pages and answers can't control the terminal
+
+---
+
 ## [0.2.0] - 2026-01-23
 
 ### Added

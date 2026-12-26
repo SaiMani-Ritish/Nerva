@@ -8,9 +8,9 @@ import * as path from "path";
 import * as yaml from "js-yaml";
 
 // Re-export new config types for backwards compatibility
-export type { PoliciesConfig as PolicyConfigNew, NervaConfig } from "./config/types";
-export { loadConfig as loadFullConfig, ConfigLoader } from "./config/loader";
-export { createLogger, LogLevel } from "./config/logger";
+export type { PoliciesConfig as PolicyConfigNew, NervaConfig } from "./config/types.js";
+export { loadConfig as loadFullConfig, ConfigLoader } from "./config/loader.js";
+export { createLogger, LogLevel } from "./config/logger.js";
 
 /**
  * Legacy PolicyConfig interface (for backwards compatibility)

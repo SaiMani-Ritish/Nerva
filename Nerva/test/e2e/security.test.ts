@@ -9,24 +9,20 @@ import { FilesystemTool } from "../../core/tools/fs";
 import { WebTool } from "../../core/tools/web";
 import { ProcessTool } from "../../core/tools/process";
 
-// Note: These tests use snake_case for policy properties to match the implementation
-
 describe("E2E: Security Policy Enforcement", () => {
   describe("Filesystem Sandboxing", () => {
-    // Policy using snake_case to match implementation expectations
     const restrictivePolicy = {
-      allow_roots: ["./workspace", "./scratch"],
-      deny_patterns: [".*", "**/node_modules/**", "**/.git/**"],
-      deny_paths: ["/etc", "/usr", "/System", "/Windows", "/bin"],
-      max_file_size: 1024 * 1024, // 1MB
-      max_read_files: 10,
+      allowRoots: ["./workspace", "./scratch"],
+      denyPatterns: [".*", "**/node_modules/**", "**/.git/**"],
+      denyPaths: ["/etc", "/usr", "/System", "/Windows", "/bin"],
+      maxFileSize: 1024 * 1024, // 1MB
+      maxReadFiles: 10,
     };
 
     let fsTool: FilesystemTool;
 
     beforeEach(() => {
-      // Use type assertion for compatibility
-      fsTool = new FilesystemTool(restrictivePolicy as any);
+      fsTool = new FilesystemTool(restrictivePolicy);
     });
 
     it("should block access to system directories", async () => {
@@ -73,17 +69,17 @@ describe("E2E: Security Policy Enforcement", () => {
 
   describe("Network Security", () => {
     const restrictivePolicy = {
-      allowed_hosts: ["api.github.com", "*.wikipedia.org"],
-      blocked_hosts: ["localhost", "127.0.0.1", "0.0.0.0", "*.local"],
-      rate_limit: { requests: 5, window_seconds: 60 },
-      timeout_seconds: 10,
-      max_response_size: 1024 * 1024, // 1MB
+      allowedHosts: ["api.github.com", "*.wikipedia.org"],
+      blockedHosts: ["localhost", "127.0.0.1", "0.0.0.0", "*.local"],
+      rateLimit: { requests: 5, windowSeconds: 60 },
+      timeoutSeconds: 10,
+      maxResponseSize: 1024 * 1024, // 1MB
     };
 
     let webTool: WebTool;
 
     beforeEach(() => {
-      webTool = new WebTool(restrictivePolicy as any);
+      webTool = new WebTool(restrictivePolicy);
     });
 
     it("should block requests to localhost", async () => {
@@ -139,15 +135,15 @@ describe("E2E: Security Policy Enforcement", () => {
     const restrictivePolicy = {
       whitelist: ["git", "npm", "node", "ls", "cat", "echo"],
       blacklist: ["rm", "sudo", "su", "chmod", "chown", "dd", "curl", "wget"],
-      timeout_seconds: 10,
-      max_output_size: 1024 * 1024, // 1MB
-      max_concurrent: 3,
+      timeoutSeconds: 10,
+      maxOutputSize: 1024 * 1024, // 1MB
+      maxConcurrent: 3,
     };
 
     let processTool: ProcessTool;
 
     beforeEach(() => {
-      processTool = new ProcessTool(restrictivePolicy as any);
+      processTool = new ProcessTool(restrictivePolicy);
     });
 
     it("should block dangerous commands", async () => {
@@ -216,14 +212,14 @@ describe("E2E: Security Policy Enforcement", () => {
   describe("Input Validation", () => {
     it("should reject excessively long file writes", async () => {
       const policy = {
-        allow_roots: ["./workspace"],
-        deny_patterns: [],
-        deny_paths: [],
-        max_file_size: 100, // Very small for testing
-        max_read_files: 10,
+        allowRoots: ["./workspace"],
+        denyPatterns: [],
+        denyPaths: [],
+        maxFileSize: 100, // Very small for testing
+        maxReadFiles: 10,
       };
       
-      const fsTool = new FilesystemTool(policy as any);
+      const fsTool = new FilesystemTool(policy);
       const longContent = "x".repeat(1000);
 
       const result = await fsTool.execute({
@@ -238,14 +234,14 @@ describe("E2E: Security Policy Enforcement", () => {
 
     it("should handle null bytes in paths", async () => {
       const policy = {
-        allow_roots: ["./workspace"],
-        deny_patterns: [],
-        deny_paths: [],
-        max_file_size: 1024 * 1024,
-        max_read_files: 10,
+        allowRoots: ["./workspace"],
+        denyPatterns: [],
+        denyPaths: [],
+        maxFileSize: 1024 * 1024,
+        maxReadFiles: 10,
       };
       
-      const fsTool = new FilesystemTool(policy as any);
+      const fsTool = new FilesystemTool(policy);
 
       const result = await fsTool.execute({
         action: "read",
@@ -262,14 +258,14 @@ describe("E2E: Security Threat Scenarios", () => {
   describe("SSRF Prevention", () => {
     it("should block internal network access", async () => {
       const policy = {
-        allowed_hosts: ["*"],
-        blocked_hosts: ["localhost", "127.0.0.1", "*.internal", "10.*", "192.168.*"],
-        rate_limit: { requests: 10, window_seconds: 60 },
-        timeout_seconds: 10,
-        max_response_size: 1024 * 1024,
+        allowedHosts: ["*"],
+        blockedHosts: ["localhost", "127.0.0.1", "*.internal", "10.*", "192.168.*"],
+        rateLimit: { requests: 10, windowSeconds: 60 },
+        timeoutSeconds: 10,
+        maxResponseSize: 1024 * 1024,
       };
       
-      const webTool = new WebTool(policy as any);
+      const webTool = new WebTool(policy);
 
       const internalUrls = [
         "http://localhost/admin",
@@ -288,12 +284,12 @@ describe("E2E: Security Threat Scenarios", () => {
       const policy = {
         whitelist: ["echo"],
         blacklist: ["rm", "sudo"],
-        timeout_seconds: 10,
-        max_output_size: 1024 * 1024,
-        max_concurrent: 3,
+        timeoutSeconds: 10,
+        maxOutputSize: 1024 * 1024,
+        maxConcurrent: 3,
       };
       
-      const processTool = new ProcessTool(policy as any);
+      const processTool = new ProcessTool(policy);
 
       // rm is blacklisted, so attempts to run it should fail
       const result = await processTool.execute({
@@ -309,14 +305,14 @@ describe("E2E: Security Threat Scenarios", () => {
   describe("Path Traversal Prevention", () => {
     it("should prevent directory escape", async () => {
       const policy = {
-        allow_roots: ["./workspace"],
-        deny_patterns: [],
-        deny_paths: ["/etc", "/usr", "/bin"],
-        max_file_size: 1024 * 1024,
-        max_read_files: 10,
+        allowRoots: ["./workspace"],
+        denyPatterns: [],
+        denyPaths: ["/etc", "/usr", "/bin"],
+        maxFileSize: 1024 * 1024,
+        maxReadFiles: 10,
       };
       
-      const fsTool = new FilesystemTool(policy as any);
+      const fsTool = new FilesystemTool(policy);
 
       const traversalAttempts = [
         "../../../etc/passwd",

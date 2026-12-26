@@ -142,7 +142,7 @@ export class Logger {
   private writeConsole(entry: LogEntry): void {
     const levelColors: Record<string, string> = {
       DEBUG: "\x1b[90m",  // Gray
-      INFO: "\x1b[36m",   // Cyan
+      INFO: "\x1b[97m",   // White
       WARN: "\x1b[33m",   // Yellow
       ERROR: "\x1b[31m",  // Red
     };

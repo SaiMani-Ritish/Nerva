@@ -10,6 +10,7 @@ import type {
   ProgressUpdate,
 } from "./types.js";
 import type { Tool } from "../tools/types.js";
+import { formatOutput } from "../kernel/format.js";
 
 export type ProgressCallback = (update: ProgressUpdate) => void;
 
@@ -21,7 +22,18 @@ export interface ExecutorConfig {
 
 interface ToolRegistry {
   getTool(name: string): Tool | undefined;
-  execute(toolName: string, inputs: Record<string, unknown>): Promise<unknown>;
+  execute(
+    toolName: string,
+    inputs: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<unknown>;
+  /**
+   * Throw to stop a step before it runs. Not subject to the step timeout, since
+   * it may be waiting for a person.
+   */
+  authorize?(toolName: string, inputs: Record<string, unknown>): Promise<void>;
+  /** False for calls that must not run twice, such as commits. Default: true */
+  canRetry?(toolName: string, inputs: Record<string, unknown>): boolean;
 }
 
 export class ExecutorAgent {
@@ -43,7 +55,8 @@ export class ExecutorAgent {
    */
   async executePlan(
     plan: Plan,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    signal?: AbortSignal
   ): Promise<ExecutionResult> {
     const startTime = Date.now();
     const results: StepResult[] = [];
@@ -53,6 +66,8 @@ export class ExecutorAgent {
     const executionOrder = this.buildExecutionOrder(plan);
 
     for (const step of executionOrder) {
+      signal?.throwIfAborted();
+
       // Emit progress: running
       onProgress?.({
         type: "progress",
@@ -72,7 +87,8 @@ export class ExecutorAgent {
       const result = await this.executeStepWithRetry(
         step,
         interpolatedInputs,
-        onProgress
+        onProgress,
+        signal
       );
 
       results.push(result);
@@ -87,6 +103,7 @@ export class ExecutorAgent {
           stepTotal: plan.steps.length,
           action: step.action,
           status: "complete",
+          durationMs: result.durationMs,
         });
       } else {
         // Emit progress: error
@@ -96,6 +113,7 @@ export class ExecutorAgent {
           stepTotal: plan.steps.length,
           action: step.action,
           status: "error",
+          error: result.error ?? undefined,
         });
 
         // Stop execution on failure (could make this configurable)
@@ -161,16 +179,29 @@ export class ExecutorAgent {
   private async executeStepWithRetry(
     step: PlanStep,
     inputs: Record<string, unknown>,
-    onProgress?: ProgressCallback
+    onProgress?: ProgressCallback,
+    signal?: AbortSignal
   ): Promise<StepResult> {
     let lastError: Error | null = null;
+
+    try {
+      await this.toolRegistry.authorize?.(step.tool, inputs);
+    } catch (error) {
+      return {
+        stepId: step.id,
+        success: false,
+        output: null,
+        error: (error as Error).message,
+        durationMs: 0,
+      };
+    }
 
     for (let attempt = 1; attempt <= this.config.maxRetries!; attempt++) {
       try {
         const stepStart = Date.now();
 
         // Execute with timeout
-        const output = await this.executeWithTimeout(step.tool, inputs);
+        const output = await this.executeWithTimeout(step.tool, inputs, signal);
 
         return {
           stepId: step.id,
@@ -183,7 +214,10 @@ export class ExecutorAgent {
         lastError = error instanceof Error ? error : new Error(String(error));
 
         // Check if error is retryable
-        if (!this.isRetryableError(lastError)) {
+        if (
+          !this.isRetryableError(lastError) ||
+          this.toolRegistry.canRetry?.(step.tool, inputs) === false
+        ) {
           break;
         }
 
@@ -217,22 +251,27 @@ export class ExecutorAgent {
    */
   private async executeWithTimeout(
     toolName: string,
-    inputs: Record<string, unknown>
+    inputs: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<unknown> {
     const tool = this.toolRegistry.getTool(toolName);
     if (!tool) {
       throw new Error(`Tool not found: ${toolName}`);
     }
 
-    return Promise.race([
-      this.toolRegistry.execute(toolName, inputs),
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error("Execution timeout")),
-          this.config.timeoutMs
-        )
-      ),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        signal
+          ? this.toolRegistry.execute(toolName, inputs, signal)
+          : this.toolRegistry.execute(toolName, inputs),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Execution timeout")), this.config.timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -271,7 +310,7 @@ export class ExecutorAgent {
   }
 
   /**
-   * Interpolate a single value
+   * Interpolate a single value. ${step_N.output} is the whole result.
    */
   private interpolateValue(
     value: unknown,
@@ -287,8 +326,8 @@ export class ExecutorAgent {
             return match; // Keep original if step not found
           }
 
-          const result = this.getNestedValue(output, path);
-          return result !== undefined ? String(result) : match;
+          const result = this.getNestedValue(output, path) ?? (path === "output" ? output : undefined);
+          return result !== undefined ? stringify(result) : match;
         }
       );
     }
@@ -374,4 +413,8 @@ export class ExecutorAgent {
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
+}
+
+function stringify(value: unknown): string {
+  return typeof value === "object" && value !== null ? formatOutput(value) : String(value);
 }

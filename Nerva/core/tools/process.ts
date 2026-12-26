@@ -4,10 +4,11 @@
 
 import { spawn } from "child_process";
 import type { Tool, ToolResult } from "./types.js";
+import { resolveCommand, splitCommand } from "./exec.js";
 
 export interface ProcessExecInput {
   command: string;
-  args: string[];
+  args?: string[];
   cwd?: string;
   timeout?: number;
 }
@@ -23,17 +24,19 @@ export interface ProcessPolicy {
   blacklist: string[];
   timeoutSeconds: number;
   maxOutputSize: number;
+  /** Set when git policy disables push, so it can't be reached from here */
+  blockGitPush?: boolean;
 }
 
 export class ProcessTool implements Tool {
   name = "process";
-  description = "Execute system commands";
+  description = "Run an allowed system command";
   parameters = {
     type: "object",
     properties: {
       command: {
         type: "string",
-        description: "Command to execute",
+        description: "Program to run, e.g. npm",
       },
       args: {
         type: "array",
@@ -56,31 +59,66 @@ export class ProcessTool implements Tool {
 
   constructor(private policy: ProcessPolicy) {}
 
+  /**
+   * Throw if policy forbids this call. Runs before the user is asked to approve.
+   */
+  async check(input: unknown): Promise<void> {
+    this.validate(input as ProcessExecInput);
+  }
+
+  /**
+   * Split "npm test" into program and arguments, then apply the policy
+   */
+  private validate(input: ProcessExecInput): ProcessExecInput & { args: string[] } {
+    if (!input.command) {
+      throw new Error("Missing required parameter: command");
+    }
+    const [command, ...inline] = splitCommand(String(input.command));
+    if (!command) {
+      throw new Error("Missing required parameter: command");
+    }
+    const args = [...inline, ...(input.args ?? []).map(String)];
+
+    // Security check: blacklist first
+    if (this.isBlacklisted(command)) {
+      throw new Error(`Access denied: Command '${command}' is blacklisted`);
+    }
+
+    // Security check: whitelist
+    if (!this.isWhitelisted(command)) {
+      throw new Error(`Access denied: Command '${command}' is not whitelisted`);
+    }
+
+    if (this.policy.blockGitPush && command === "git" && args.includes("push")) {
+      throw new Error("Push is disabled by policy");
+    }
+
+    return { ...input, command, args };
+  }
+
   async execute(input: unknown): Promise<ToolResult> {
     const startTime = Date.now();
-    const processInput = input as ProcessExecInput;
 
     try {
-      if (!processInput.command) {
-        throw new Error("Missing required parameter: command");
-      }
-
-      // Security check: blacklist first
-      if (this.isBlacklisted(processInput.command)) {
-        throw new Error(`Access denied: Command '${processInput.command}' is blacklisted`);
-      }
-
-      // Security check: whitelist
-      if (!this.isWhitelisted(processInput.command)) {
-        throw new Error(`Access denied: Command '${processInput.command}' is not whitelisted`);
-      }
-
-      // Execute command
+      const processInput = this.validate(input as ProcessExecInput);
       const output = await this.exec(processInput);
+      const success = output.exitCode === 0;
 
       return {
-        success: output.exitCode === 0,
+        success,
         output,
+        error: success
+          ? undefined
+          : {
+              code: "PROCESS_EXIT",
+              message: [
+                `'${processInput.command}' exited with code ${output.exitCode}`,
+                (output.stderr || output.stdout).trim().slice(-2000),
+              ]
+                .filter(Boolean)
+                .join("\n"),
+              recoverable: true,
+            },
         metadata: {
           duration_ms: Date.now() - startTime,
         },
@@ -103,11 +141,17 @@ export class ProcessTool implements Tool {
   /**
    * Execute a command
    */
-  private async exec(input: ProcessExecInput): Promise<ProcessExecOutput> {
+  private async exec(
+    input: ProcessExecInput & { args: string[] }
+  ): Promise<ProcessExecOutput> {
+    const resolved = resolveCommand(input.command, input.args);
     return new Promise((resolve, reject) => {
-      const child = spawn(input.command, input.args || [], {
+      const child = spawn(resolved.file, resolved.args, {
         cwd: input.cwd,
         shell: false, // Security: disable shell execution
+        stdio: ["ignore", "pipe", "pipe"], // No stdin, so programs can't wait for input
+        windowsHide: true,
+        windowsVerbatimArguments: resolved.windowsVerbatimArguments,
       });
 
       let stdout = "";
@@ -139,7 +183,8 @@ export class ProcessTool implements Tool {
 
       child.on("error", (error) => {
         clearTimeout(timer);
-        reject(error);
+        const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+        reject(missing ? new Error(`'${input.command}' isn't installed or isn't on PATH`) : error);
       });
 
       child.on("close", (code) => {

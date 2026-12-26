@@ -1,26 +1,28 @@
 # Kernel
 
-The kernel is the heart of Nerva, responsible for:
-- Parsing natural language intent
-- Routing requests to tools or agents
-- Orchestrating multi-step operations
-- Managing the message bus
-- Maintaining state
+Takes a request, decides how to handle it, and returns a response.
 
-## Components
-
-- `kernel.ts` - Main orchestration loop
-- `router.ts` - Intent classification and routing
-- `intent-parser.ts` - Natural language to structured intent
-- `message-bus.ts` - Event-driven communication
-- `state-store.ts` - In-memory task state
-
-## Usage
+| File | Purpose |
+|------|---------|
+| `kernel.ts` | The main loop, approvals, answers, events |
+| `commands.ts` | Recognizes plain commands without a model |
+| `workflows.ts` | Ready-made tasks such as `/review` |
+| `intent-parser.ts` | Uses the model to classify everything else |
+| `router.ts` | Chat, direct tool call, or plan |
+| `approvals.ts` | Which calls are read-only, and how to describe the rest |
+| `format.ts` | Tool output to text |
+| `state-store.ts`, `message-bus.ts` | Task state and events |
 
 ```typescript
-import { Kernel } from "./kernel";
+kernel.setApprovalHandler(async (request) => "deny"); // or "allow", "always"
+kernel.onEvent((event) => console.log(event.type));
 
-const kernel = new Kernel(config);
-const response = await kernel.process("list files in src/");
+const response = await kernel.process("list core/", {
+  threadId: "main",
+  userId: "me",
+  history: [],
+  metadata: {},
+});
 ```
 
+Without an approval handler, calls that aren't read-only are refused. An operation is only read-only if `approvals.ts` lists it. See `examples/quickstart_minimal` for a complete program.

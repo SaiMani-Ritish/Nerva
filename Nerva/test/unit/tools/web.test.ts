@@ -10,11 +10,11 @@ describe("WebTool", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     tool = new WebTool({
-      allowed_hosts: ["example.com", "*.api.com"],
-      blocked_hosts: ["bad.api.com"],
-      rate_limit: { requests: 2, window_seconds: 1 },
-      timeout_seconds: 5,
-      max_response_size: 1024 * 1024,
+      allowedHosts: ["example.com", "*.api.com"],
+      blockedHosts: ["bad.api.com"],
+      rateLimit: { requests: 2, windowSeconds: 1 },
+      timeoutSeconds: 5,
+      maxResponseSize: 1024 * 1024,
     });
   });
 
@@ -103,14 +103,30 @@ describe("WebTool", () => {
     expect(result.error?.message).toContain("Rate limit exceeded");
   });
 
-  it("should handle search placeholder", async () => {
-    const result = await tool.execute({
-      action: "search",
-      query: "test query",
+  it("should return search results", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (global.fetch as any).mockResolvedValue({
+      ok: true,
+      headers: { get: () => null },
+      text: () =>
+        Promise.resolve(
+          '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa&amp;rut=x">First &amp; best</a>' +
+            '<a class="result__snippet" href="#">A <b>useful</b> page</a>'
+        ),
     });
+    // The search engine must be an allowed host too
+    const searchTool = new WebTool({
+      allowedHosts: ["*"],
+      blockedHosts: [],
+      rateLimit: { requests: 2, windowSeconds: 1 },
+      timeoutSeconds: 5,
+      maxResponseSize: 1024 * 1024,
+    });
+    const result = await searchTool.execute({ action: "search", query: "test query" });
 
     expect(result.success).toBe(true);
-    expect(Array.isArray(result.output)).toBe(true);
+    expect(result.output).toEqual([
+      { title: "First & best", snippet: "A useful page", url: "https://example.org/a" },
+    ]);
   });
 });
-

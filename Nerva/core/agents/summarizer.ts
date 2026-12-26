@@ -4,6 +4,7 @@
 
 import type { Summary } from "./types.js";
 import type { ModelAdapter, Prompt, Message } from "../models/types.js";
+import { extractJson } from "../models/json.js";
 
 export interface SummarizerInput {
   text: string;
@@ -105,7 +106,10 @@ export class SummarizerAgent {
     const prompt = this.buildPrompt(input, targetLength);
 
     const response = await this.modelAdapter.generate(prompt, {
-      maxTokens: Math.ceil(targetLength * 1.5), // Allow some overhead
+      // The reply also holds key points and other lists. If it gets cut off,
+      // it isn't valid JSON any more
+      maxTokens: Math.ceil(targetLength * 1.5) + 500,
+      format: "json",
       temperature: 0.3, // Lower temperature for consistent output
     });
 
@@ -192,17 +196,8 @@ Return your response as a JSON object with the required fields.`;
     Summary,
     "originalLength" | "compressedLength" | "compressionRatio"
   > {
-    // Try to extract JSON from the response
-    let jsonStr = text;
-
-    // Handle markdown code blocks
-    const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (jsonMatch) {
-      jsonStr = jsonMatch[1].trim();
-    }
-
     try {
-      const parsed = JSON.parse(jsonStr);
+      const parsed = extractJson(text) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
       return {
         summary: parsed.summary || "",

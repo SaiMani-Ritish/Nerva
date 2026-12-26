@@ -7,6 +7,8 @@ export interface Tool {
   description: string;
   parameters: unknown; // JSON Schema
   execute(input: unknown): Promise<ToolResult>;
+  /** Throw if policy forbids this input. Called before asking for approval */
+  check?(input: unknown): Promise<void>;
 }
 
 export interface ToolResult {

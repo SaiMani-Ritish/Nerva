@@ -16,6 +16,13 @@ export interface RouterConfig {
   preferDirectExecution?: boolean;
 }
 
+const CONVERSATIONAL_ACTIONS = new Set([
+  // Questions and explanations
+  "explain", "describe", "what", "how", "why", "help", "tell", "can", "do", "answer",
+  // Greetings
+  "hello", "hi", "hey", "greet", "chat", "talk",
+]);
+
 export class Router {
   private toolRegistry?: ToolRegistry;
   private config: RouterConfig;
@@ -80,49 +87,21 @@ export class Router {
    * Check if this is a conversational/explanation request
    */
   private isConversational(intent: Intent): boolean {
-    const conversationalActions = [
-      // Questions/explanations
-      "explain",
-      "describe",
-      "what",
-      "how",
-      "why",
-      "help",
-      "tell",
-      "can",
-      "do",
-      // Greetings
-      "hello",
-      "hi",
-      "hey",
-      "greet",
-      "chat",
-      "talk",
-      // General
-      "unknown",
-    ];
-    
     const action = intent.action.toLowerCase();
-    
-    // Check if action matches conversational patterns
-    if (conversationalActions.includes(action)) {
-      return true;
+
+    // "Complex" means it needs tools. Answering without them would be guessing
+    if (intent.complexity === "complex") return false;
+
+    // Questions about a file or URL need a tool to read it first
+    if (CONVERSATIONAL_ACTIONS.has(action)) {
+      return !intent.target || !this.inferFromTarget(intent.target);
     }
-    
-    // Check if target is about capabilities/self
-    if (intent.target) {
-      const target = intent.target.toLowerCase();
-      if (target.includes("you") || target.includes("capability") || target.includes("help")) {
-        return true;
-      }
-    }
-    
-    // No tool-specific target = likely conversational
-    if (!intent.target || intent.target === "") {
-      return true;
-    }
-    
-    return false;
+
+    // Work that a tool or a plan can do
+    if (this.selectToolAndOperation(intent).tool) return false;
+
+    // An action we don't know, with nothing to act on
+    return action === "unknown" || !intent.target;
   }
 
   /**
@@ -179,8 +158,9 @@ export class Router {
       read: { tool: "fs", operation: "read" },
       write: { tool: "fs", operation: "write" },
       list: { tool: "fs", operation: "list" },
-      search: { tool: "fs", operation: "search" },
-      find: { tool: "fs", operation: "search" },
+      search: { tool: "fs", operation: "grep" },
+      find: { tool: "fs", operation: "grep" },
+      grep: { tool: "fs", operation: "grep" },
       create: { tool: "fs", operation: "write" },
       delete: { tool: "fs", operation: "delete" },
       copy: { tool: "fs", operation: "copy" },
@@ -269,27 +249,32 @@ export class Router {
       return mapping;
     }
 
-    // Try to infer from target
-    if (intent.target) {
-      const target = intent.target.toLowerCase();
+    const inferred = intent.target ? this.inferFromTarget(intent.target) : null;
+    return inferred ?? { tool: null, operation: "unknown" };
+  }
 
-      // URL detection
-      if (target.startsWith("http://") || target.startsWith("https://")) {
-        return { tool: "web", operation: "fetch" };
-      }
+  /**
+   * Guess the tool from what the target looks like
+   */
+  private inferFromTarget(rawTarget: string): { tool: string; operation: string } | null {
+    const target = rawTarget.toLowerCase();
 
-      // File extension detection
-      if (/\.\w+$/.test(target)) {
-        return { tool: "fs", operation: "read" };
-      }
-
-      // Directory detection
-      if (target.endsWith("/") || target.includes("directory")) {
-        return { tool: "fs", operation: "list" };
-      }
+    // URL detection
+    if (target.startsWith("http://") || target.startsWith("https://")) {
+      return { tool: "web", operation: "fetch" };
     }
 
-    return { tool: null, operation: "unknown" };
+    // File extension detection
+    if (/^\S*\.\w+$/.test(target)) {
+      return { tool: "fs", operation: "read" };
+    }
+
+    // Directory detection
+    if (/^\S*\/$/.test(target)) {
+      return { tool: "fs", operation: "list" };
+    }
+
+    return null;
   }
 
   /**
@@ -315,10 +300,11 @@ export class Router {
           inputs.path = intent.target;
           break;
         case "list":
-          inputs.directory = intent.target;
+          inputs.path ??= intent.target;
           break;
-        case "search":
-          inputs.pattern = intent.target;
+        case "grep":
+          inputs.pattern ??= inputs.query ?? intent.target;
+          inputs.path ??= ".";
           break;
         case "fetch":
           inputs.url = intent.target;

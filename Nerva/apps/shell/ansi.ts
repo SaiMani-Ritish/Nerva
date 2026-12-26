@@ -98,6 +98,13 @@ export const bg = {
   rgb: (r: number, g: number, b: number) => `${CSI}48;2;${r};${g};${b}m`,
 };
 
+let colorEnabled = !process.env.NO_COLOR;
+
+/** Turn styling on or off everywhere (--no-color, NO_COLOR) */
+export function setColorEnabled(enabled: boolean): void {
+  colorEnabled = enabled;
+}
+
 /**
  * Helper functions
  */
@@ -108,6 +115,7 @@ export function colorize(
   bgColor?: string,
   styles?: string[]
 ): string {
+  if (!colorEnabled) return text;
   let result = "";
   if (styles) {
     result += styles.join("");
@@ -128,16 +136,43 @@ export function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
-export function textLength(text: string): number {
-  return stripAnsi(text).length;
+/** Columns a character takes: 0 for combining marks, 2 for CJK and emoji */
+export function charWidth(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 0x300) return code < 32 || (code >= 0x7f && code < 0xa0) ? 0 : 1;
+  if (/^[\p{Mn}\p{Me}\p{Cf}\ufe0f]$/u.test(char)) return 0;
+  const wide =
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x1f300 && code <= 0x1faff) ||
+    (code >= 0x20000 && code <= 0x3fffd) ||
+    /^\p{Emoji_Presentation}$/u.test(char);
+  return wide ? 2 : 1;
 }
 
+/** Visible width of text, ignoring escape codes */
+export function textLength(text: string): number {
+  let width = 0;
+  for (const char of stripAnsi(text)) width += charWidth(char);
+  return width;
+}
+
+/** Shorten to a visible width. Text that already fits keeps its styling */
 export function truncate(text: string, maxLength: number, ellipsis = "…"): string {
-  const stripped = stripAnsi(text);
-  if (stripped.length <= maxLength) {
-    return text;
+  if (textLength(text) <= maxLength) return text;
+  let result = "";
+  let width = textLength(ellipsis);
+  for (const char of stripAnsi(text)) {
+    width += charWidth(char);
+    if (width > maxLength) break;
+    result += char;
   }
-  return stripped.substring(0, maxLength - ellipsis.length) + ellipsis;
+  return result + ellipsis;
 }
 
 export function padRight(text: string, width: number, char = " "): string {
@@ -250,9 +285,8 @@ export function drawBox(
   // Top border
   if (title) {
     const titleText = ` ${title} `;
-    const remaining = innerWidth - titleText.length;
-    const leftPad = Math.floor(remaining / 2);
-    const rightPad = remaining - leftPad;
+    const leftPad = 1;
+    const rightPad = Math.max(0, innerWidth - textLength(titleText) - leftPad);
     lines.push(
       chars.tl +
         chars.h.repeat(leftPad) +
@@ -266,8 +300,7 @@ export function drawBox(
 
   // Content lines
   for (const line of content) {
-    const stripped = stripAnsi(line);
-    const padding = innerWidth - stripped.length;
+    const padding = innerWidth - textLength(line);
     lines.push(chars.v + line + " ".repeat(Math.max(0, padding)) + chars.v);
   }
 

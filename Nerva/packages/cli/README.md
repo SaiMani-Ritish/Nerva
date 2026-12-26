@@ -1,47 +1,14 @@
-# Nerva CLI
+# CLI
 
-Command-line interface for Nerva.
-
-## Commands
+The `nerva` command. Run `nerva help` for the full list.
 
 ```bash
-# Run the shell
-nerva run shell
-
-# Manage models
-nerva model list
-nerva model pull llama-3-8b
-nerva model info llama-3-8b
-
-# Configuration
-nerva config show
-nerva config set key value
-nerva config get key
-
-# Threads
-nerva thread list
-nerva thread show <id>
-nerva thread export <id> output.md
-
-# Utilities
-nerva version
-nerva doctor  # Check system requirements
+nerva                      # open the shell
+nerva ask "..."            # answer one request and exit
+nerva review               # workflows: review, changes, standup, todos
+nerva doctor               # check that everything works
+nerva model                # list, use <name>, pull <name>
+nerva config               # show the current configuration
 ```
 
-## Installation
-
-```bash
-npm install -g @nerva/cli
-# or
-pnpm add -g @nerva/cli
-```
-
-## Development
-
-```bash
-cd packages/cli
-pnpm install
-pnpm build
-pnpm link
-```
-
+`index.ts` builds the kernel and tools from configuration. `ask` writes the answer to stdout and progress to stderr, and refuses changes when it can't ask anyone, unless `--yes` is given.

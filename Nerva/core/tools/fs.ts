@@ -5,9 +5,10 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import type { Tool, ToolResult } from "./types.js";
+import { PathGuard } from "./path-guard.js";
 
 export interface FsInput {
-  action: "read" | "write" | "list" | "search";
+  action: "read" | "write" | "list" | "search" | "grep";
   path: string;
   content?: string;
   pattern?: string;
@@ -16,33 +17,39 @@ export interface FsInput {
 
 export interface FilesystemPolicy {
   allowRoots: string[];
+  readRoots?: string[];
   denyPatterns: string[];
   denyPaths: string[];
   maxFileSize: number;
 }
 
+const MAX_MATCHES = 200;
+const MAX_GREP_FILE_SIZE = 1024 * 1024;
+const MAX_LINE_LENGTH = 200;
+
 export class FilesystemTool implements Tool {
   name = "fs";
-  description = "Filesystem operations (read, write, list, search)";
+  description = "Read, write, list and search files";
   parameters = {
     type: "object",
     properties: {
       action: {
         type: "string",
-        enum: ["read", "write", "list", "search"],
-        description: "Operation to perform",
+        enum: ["read", "write", "list", "search", "grep"],
+        description:
+          "read a file; write a file; list a directory; search for file NAMES; grep for text INSIDE files",
       },
       path: {
         type: "string",
-        description: "File or directory path",
+        description: "File or directory path (use . for the project)",
       },
       content: {
         type: "string",
-        description: "Content to write (for write action)",
+        description: "Full text to write (write only)",
       },
       pattern: {
         type: "string",
-        description: "Search pattern (regex) (for search action)",
+        description: "Regular expression (search and grep only)",
       },
       encoding: {
         type: "string",
@@ -52,26 +59,21 @@ export class FilesystemTool implements Tool {
     required: ["action", "path"],
   };
 
-  private absoluteSandboxRoots: string[];
-  private denyPatterns: RegExp[];
-  private absoluteDenyPaths: string[];
+  private guard: PathGuard;
 
   constructor(private policy: FilesystemPolicy) {
-    this.absoluteSandboxRoots = policy.allowRoots.map((root) =>
-      path.resolve(process.cwd(), root)
-    );
-    this.absoluteDenyPaths = policy.denyPaths.map((p) =>
-      path.resolve(process.cwd(), p)
-    );
-    this.denyPatterns = policy.denyPatterns.map((p) => {
-        // Simple glob-to-regex conversion for common cases
-        // Replace ** with .* and * with [^/]*
-        const regexStr = p
-            .replace(/\*\*/g, ".*")
-            .replace(/(?<!\.)\*/g, "[^/]*")
-            .replace(/\?/g, ".");
-        return new RegExp(regexStr);
-    });
+    this.guard = new PathGuard(policy);
+  }
+
+  /**
+   * Throw if policy forbids this call. Runs before the user is asked to approve.
+   */
+  async check(input: unknown): Promise<void> {
+    const { action, path: target } = (input ?? {}) as FsInput;
+    if (!action || !target) {
+      throw new Error("Missing required parameters: action, path");
+    }
+    await this.guard.check(target, action === "write" ? "write" : "read");
   }
 
   async execute(input: unknown): Promise<ToolResult> {
@@ -83,37 +85,45 @@ export class FilesystemTool implements Tool {
         throw new Error("Missing required parameters: action, path");
       }
 
-      const resolvedPath = path.resolve(fsInput.path);
-      
-      // Security check
-      if (!this.isInSandbox(resolvedPath)) {
-        throw new Error(`Access denied: Path '${fsInput.path}' is outside sandbox`);
-      }
+      const resolvedPath = await this.guard.check(
+        fsInput.path,
+        fsInput.action === "write" ? "write" : "read"
+      );
 
       let output: unknown;
 
       switch (fsInput.action) {
         case "read":
-          output = await this.read(resolvedPath, fsInput.encoding || "utf-8");
+          output = await this.read(resolvedPath, fsInput.path, fsInput.encoding || "utf-8");
           break;
         case "write":
           if (fsInput.content === undefined) {
             throw new Error("Missing required parameter: content");
           }
-          await this.write(resolvedPath, fsInput.content, fsInput.encoding || "utf-8");
-          output = "File written successfully";
+          output = await this.write(
+            resolvedPath,
+            fsInput.path,
+            fsInput.content,
+            fsInput.encoding || "utf-8"
+          );
           break;
         case "list":
-          output = await this.list(resolvedPath);
+          output = await this.list(resolvedPath, fsInput.path);
           break;
         case "search":
+        case "grep":
           if (!fsInput.pattern) {
             throw new Error("Missing required parameter: pattern");
           }
-          output = await this.search(resolvedPath, fsInput.pattern);
+          output =
+            fsInput.action === "grep"
+              ? await this.grep(resolvedPath, fsInput.path, fsInput.pattern)
+              : await this.search(resolvedPath, fsInput.path, fsInput.pattern);
           break;
         default:
-          throw new Error(`Unknown action: ${fsInput.action}`);
+          throw new Error(
+            `The fs tool can't '${fsInput.action}'. It can read, write, list, search and grep`
+          );
       }
 
       return {
@@ -138,144 +148,130 @@ export class FilesystemTool implements Tool {
     }
   }
 
-  /**
-   * Check if path is within sandbox roots and allowed by policy
-   */
-  private isInSandbox(resolvedPath: string): boolean {
-    const isAllowed = this.absoluteSandboxRoots.some((root) =>
-      resolvedPath.startsWith(root)
-    );
-
-    if (!isAllowed) return false;
-
-    // Check deny paths
-    if (this.absoluteDenyPaths.some((deny) => resolvedPath.startsWith(deny))) {
-      return false;
+  private async read(resolved: string, label: string, encoding: string): Promise<string> {
+    const stats = await this.stat(resolved, label);
+    if (stats.isDirectory()) {
+      throw new Error(`'${label}' is a directory. Try: list ${label}`);
     }
-
-    // Check deny patterns
-    // We check against the relative path from the sandbox root for pattern matching
-    // or just the full path? Typically patterns match filenames or relative paths.
-    // Let's check against the filename and the full path
-    if (this.denyPatterns.some((regex) => regex.test(resolvedPath))) {
-      return false;
+    if (stats.size > this.policy.maxFileSize) {
+      throw new Error(`File size (${stats.size}) exceeds limit (${this.policy.maxFileSize})`);
     }
-
-    return true;
+    return fs.readFile(resolved, { encoding: encoding as BufferEncoding });
   }
 
-  private validatePath(targetPath: string): void {
-    const resolvedPath = path.resolve(process.cwd(), targetPath);
-    if (!this.isInSandbox(resolvedPath)) {
-      throw new Error(`Access denied: Path '${targetPath}' is outside sandbox or blocked by policy`);
-    }
-  }
-
-  /**
-   * Read a file
-   */
-  private async read(resolvedPath: string, encoding: string): Promise<string> {
-    try {
-      const stats = await fs.stat(resolvedPath);
-      if (stats.size > this.policy.maxFileSize) {
-        throw new Error(`File size (${stats.size}) exceeds limit (${this.policy.maxFileSize})`);
-      }
-
-      const content = await fs.readFile(resolvedPath, {
-        encoding: encoding as BufferEncoding,
-      });
-      return content;
-    } catch (error) {
-      throw new Error(`Failed to read file: ${(error as Error).message}`);
-    }
-  }
-
-  /**
-   * Write a file
-   */
   private async write(
-    resolvedPath: string,
+    resolved: string,
+    label: string,
     content: string,
     encoding: string
-  ): Promise<void> {
-    try {
-      if (content.length > this.policy.maxFileSize) {
-        throw new Error(`Content size (${content.length}) exceeds limit (${this.policy.maxFileSize})`);
-      }
-
-      // Ensure directory exists
-      await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
-      await fs.writeFile(resolvedPath, content, {
-        encoding: encoding as BufferEncoding,
-      });
-    } catch (error) {
-      throw new Error(`Failed to write file: ${(error as Error).message}`);
+  ): Promise<string> {
+    const size = Buffer.byteLength(content);
+    if (size > this.policy.maxFileSize) {
+      throw new Error(`Content size (${size}) exceeds limit (${this.policy.maxFileSize})`);
     }
+    await fs.mkdir(path.dirname(resolved), { recursive: true });
+    await fs.writeFile(resolved, content, { encoding: encoding as BufferEncoding });
+    const lines = content.replace(/\n$/, "").split("\n").length;
+    return `Wrote ${label} (${lines} ${lines === 1 ? "line" : "lines"})`;
   }
 
-  /**
-   * List directory contents
-   */
-  private async list(resolvedPath: string): Promise<string[]> {
-    try {
-      const files = await fs.readdir(resolvedPath);
-      return files;
-    } catch (error) {
-       // If it's a file, return the filename
-       try {
-         const stat = await fs.stat(resolvedPath);
-         if (stat.isFile()) {
-             return [path.basename(resolvedPath)];
-         }
-       } catch {
-         // Ignore stat error, bubble original error
-       }
-       throw new Error(`Failed to list directory: ${(error as Error).message}`);
-    }
+  private async list(resolved: string, label: string): Promise<string[]> {
+    const stats = await this.stat(resolved, label);
+    if (stats.isFile()) return [path.basename(resolved)];
+    const names = await fs.readdir(resolved);
+    return names.filter((name) => !this.guard.isDenied(path.join(resolved, name)));
   }
 
-  /**
-   * Search for files matching pattern
-   */
-  private async search(resolvedPath: string, pattern: string): Promise<string[]> {
-    try {
-      const results: string[] = [];
-      const regex = new RegExp(pattern);
+  /** Find files whose name or path matches */
+  private async search(resolved: string, label: string, pattern: string): Promise<string[]> {
+    const regex = toRegex(pattern);
+    const results: string[] = [];
+    await this.walk(resolved, label, async (_file, relative) => {
+      if (regex.test(relative) || regex.test(path.basename(relative))) results.push(relative);
+      return results.length < MAX_MATCHES;
+    });
+    return results;
+  }
 
-      // Recursive search function
-      const walk = async (dir: string) => {
-        const files = await fs.readdir(dir);
-        for (const file of files) {
-          const filePath = path.join(dir, file);
-          const stat = await fs.stat(filePath);
-          
-          if (stat.isDirectory()) {
-            await walk(filePath);
-          } else {
-            if (regex.test(file) || regex.test(filePath)) {
-              // Return path relative to search root for cleaner output
-              results.push(path.relative(resolvedPath, filePath));
-            }
-          }
+  /** Find lines of text inside files. Returns "path:line: text" entries */
+  private async grep(resolved: string, label: string, pattern: string): Promise<string[]> {
+    const regex = toRegex(pattern);
+    const results: string[] = [];
+    await this.walk(resolved, label, async (file, relative) => {
+      const stats = await fs.stat(file);
+      if (stats.size > MAX_GREP_FILE_SIZE) return true;
+      const content = await fs.readFile(file, "utf-8");
+      if (content.includes("\0")) return true; // Binary
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length && results.length < MAX_MATCHES; i++) {
+        const line = lines[i].slice(0, 2000);
+        if (regex.test(line)) {
+          const text = line.trim();
+          const shown =
+            text.length > MAX_LINE_LENGTH ? `${text.slice(0, MAX_LINE_LENGTH)}…` : text;
+          results.push(`${relative}:${i + 1}: ${shown}`);
         }
-      };
-
-      // Check if path exists
-      await fs.access(resolvedPath);
-      
-      const stat = await fs.stat(resolvedPath);
-      if (stat.isDirectory()) {
-        await walk(resolvedPath);
-      } else {
-         // If it's a file, check if it matches
-         if (regex.test(path.basename(resolvedPath))) {
-             results.push(path.basename(resolvedPath));
-         }
       }
+      return results.length < MAX_MATCHES;
+    });
+    return results;
+  }
 
-      return results;
-    } catch (error) {
-      throw new Error(`Failed to search: ${(error as Error).message}`);
+  /**
+   * Visit files under a path, skipping links and anything policy denies.
+   * The visitor returns false to stop.
+   */
+  private async walk(
+    resolved: string,
+    label: string,
+    visit: (file: string, relative: string) => Promise<boolean>
+  ): Promise<void> {
+    // Report paths from where the user is, not from the folder being searched
+    const base = path.isAbsolute(label)
+      ? "."
+      : path.posix.normalize(label.split(path.sep).join("/")).replace(/\/$/, "");
+    const stats = await this.stat(resolved, label);
+    if (stats.isFile()) {
+      await visit(resolved, base === "." ? path.basename(resolved) : base);
+      return;
     }
+
+    const visitDir = async (dir: string): Promise<boolean> => {
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink() || this.guard.isDenied(full)) continue;
+        if (entry.isDirectory()) {
+          if (!(await visitDir(full))) return false;
+        } else if (entry.isFile()) {
+          const inside = path.relative(resolved, full).split(path.sep).join("/");
+          const relative = base === "." ? inside : `${base}/${inside}`;
+          const keepGoing = await visit(full, relative).catch(() => true); // Unreadable file
+          if (!keepGoing) return false;
+        }
+      }
+      return true;
+    };
+    await visitDir(resolved);
+  }
+
+  private async stat(resolved: string, label: string) {
+    try {
+      return await fs.stat(resolved);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error(`No such file or directory: ${label}`);
+      }
+      throw error;
+    }
+  }
+}
+
+/** Case-insensitive regex; falls back to literal text if the pattern is invalid */
+function toRegex(pattern: string): RegExp {
+  try {
+    return new RegExp(pattern, "i");
+  } catch {
+    return new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
   }
 }

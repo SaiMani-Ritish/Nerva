@@ -19,14 +19,22 @@ describe("Banner Utilities", () => {
 
   it("should generate a raw banner string containing Nerva characters", () => {
     const rawBanner = getRawBannerString();
-    expect(rawBanner).toContain("███╗");
-    expect(rawBanner).toContain("█████╗");
+    expect(rawBanner).toContain("█▄ █");
+    expect(rawBanner).toContain("▄▀█");
   });
 
   it("should generate formatted banner string", () => {
     const bannerStr = getBannerString();
     expect(bannerStr).toBeDefined();
     expect(bannerStr.length).toBeGreaterThan(0);
+  });
+
+  it("should be monochrome (no blue or cyan)", () => {
+    // 34/94 = blue, 36/96 = cyan
+    // eslint-disable-next-line no-control-regex
+    const blueOrCyan = /\x1b\[(34|36|94|96)m/;
+    expect(getBannerString()).not.toMatch(blueOrCyan);
+    expect(getExitBannerString()).not.toMatch(blueOrCyan);
   });
 
   it("should generate exit banner lines and string", () => {

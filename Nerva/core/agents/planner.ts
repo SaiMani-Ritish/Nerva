@@ -4,10 +4,14 @@
 
 import type { Plan, PlanStep } from "./types.js";
 import type { ModelAdapter, Prompt } from "../models/types.js";
+import { extractJson } from "../models/json.js";
 
 export interface PlannerInput {
   goal: string;
   availableTools: string[];
+  /** Tool names with their inputs, for the prompt */
+  toolDescriptions?: string;
+  signal?: AbortSignal;
   context?: Record<string, unknown>;
 }
 
@@ -17,51 +21,61 @@ export interface PlannerConfig {
   maxTimeMs?: number;
 }
 
-const PLANNER_SYSTEM_PROMPT = `You are the Planning Agent for Nerva, an LLM-native agent harness. Your role is to analyze user goals and create detailed, executable plans.
-
-## Responsibilities
-
-1. Decompose complex goals into simple, atomic steps
-2. Select appropriate tools for each step
-3. Identify dependencies between steps
-4. Estimate time and cost for the entire plan
-5. Optimize for efficiency (parallel execution when possible)
-
-## Output Format
-
-Return a valid JSON plan:
+const PLANNER_SYSTEM_PROMPT = `You plan work for Nerva, an assistant that uses tools on the user's computer. Break the goal into the fewest tool steps that achieve it. Reply with one JSON object.
 
 {
   "steps": [
     {
-      "id": number,
-      "action": string,
-      "tool": string,
-      "inputs": object,
-      "rationale": string,
-      "dependsOn": number[] | null,
-      "estimatedTimeMs": number
+      "id": 1,
+      "action": "short description",
+      "tool": "tool name from the list",
+      "inputs": { "action": "...", "other inputs": "..." },
+      "dependsOn": null
     }
-  ],
-  "totalEstimatedTimeMs": number,
-  "totalEstimatedCost": number,
-  "parallelizable": boolean,
-  "risks": string[]
+  ]
 }
 
-## Planning Guidelines
+Rules:
+1. Only gather what is needed. After the steps run, another assistant reads every result and answers the user, so never add a step just to summarize or explain.
+2. Use only the listed tools and inputs. "inputs.action" is required when the tool lists actions.
+3. To use the full result of an earlier step inside a later one, write \${step_1.output} and add that id to "dependsOn".
+4. To write new text based on a result into a file, first use the "llm" tool to produce the text, then write \${step_N.output}.
+5. Only write files, commit or run commands if the user asked for that. Write to the workspace/ folder unless they name another place.
+6. Paths are relative to the project. Use "." for the whole project.
 
-1. **Atomic Steps**: Each step should do one thing
-2. **Explicit Dependencies**: Use dependsOn to order steps
-3. **Error Handling**: Consider what could go wrong
-4. **Optimization**: Parallelize independent steps
-5. **Cost Awareness**: Prefer cheaper tools when possible
+Examples:
+Goal "what changed this week":
+{"steps":[{"id":1,"action":"read recent commits","tool":"git","inputs":{"action":"log","since":"7 days ago"},"dependsOn":null}]}
 
-## Constraints
+Goal "what was done recently" (no time given, so use a count):
+{"steps":[{"id":1,"action":"read recent commits","tool":"git","inputs":{"action":"log","count":15},"dependsOn":null}]}
 
-- Maximum 20 steps per plan
-- Each step must use an available tool
-- Total estimated time must be reasonable (< 5 minutes)`;
+Goal "find the TODOs and save them to workspace/todo.md":
+{"steps":[{"id":1,"action":"find TODO notes","tool":"fs","inputs":{"action":"grep","pattern":"TODO","path":"."},"dependsOn":null},{"id":2,"action":"save them","tool":"fs","inputs":{"action":"write","path":"workspace/todo.md","content":"\${step_1.output}"},"dependsOn":[1]}]}
+
+Goal "write a summary of README.md to workspace/summary.md":
+{"steps":[{"id":1,"action":"read the file","tool":"fs","inputs":{"action":"read","path":"README.md"},"dependsOn":null},{"id":2,"action":"summarize","tool":"llm","inputs":{"instruction":"Summarize this document in a few short paragraphs","text":"\${step_1.output}"},"dependsOn":[1]},{"id":3,"action":"save it","tool":"fs","inputs":{"action":"write","path":"workspace/summary.md","content":"\${step_2.output}"},"dependsOn":[2]}]}`;
+
+const PLAN_SCHEMA = {
+  type: "object",
+  properties: {
+    steps: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "integer" },
+          action: { type: "string" },
+          tool: { type: "string" },
+          inputs: { type: "object" },
+          dependsOn: { type: ["array", "null"], items: { type: "integer" } },
+        },
+        required: ["id", "action", "tool", "inputs"],
+      },
+    },
+  },
+  required: ["steps"],
+};
 
 export class PlannerAgent {
   private config: PlannerConfig;
@@ -85,10 +99,13 @@ export class PlannerAgent {
 
     const response = await this.modelAdapter.generate(prompt, {
       maxTokens: 2000,
-      temperature: 0.3, // Lower temperature for structured output
+      temperature: 0, // Same goal, same plan
+      format: PLAN_SCHEMA,
+      signal: input.signal,
     });
 
     const plan = this.parsePlanResponse(response.text);
+    this.normalizeTools(plan, input.availableTools);
     this.validatePlan(plan, input.availableTools);
 
     return plan;
@@ -98,29 +115,19 @@ export class PlannerAgent {
    * Parse the LLM response into a Plan object
    */
   private parsePlanResponse(text: string): Plan {
-    // Extract JSON from the response (handle markdown code blocks)
-    let jsonStr = text;
-
-    // Try to extract JSON from code blocks
-    const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (jsonMatch) {
-      jsonStr = jsonMatch[1].trim();
-    }
-
     try {
-      const parsed = JSON.parse(jsonStr);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const parsed = extractJson(text) as any;
 
       // Normalize the response to our Plan type
       return {
         steps: (parsed.steps || []).map((step: Record<string, unknown>) => ({
-          id: step.id as number,
+          id: Number(step.id),
           action: step.action as string,
           tool: step.tool as string,
           inputs: (step.inputs || {}) as Record<string, unknown>,
           rationale: (step.rationale || "") as string,
-          dependsOn: (step.dependsOn || step.depends_on || null) as
-            | number[]
-            | null,
+          dependsOn: toIds(step.dependsOn ?? step.depends_on),
           estimatedTimeMs: (step.estimatedTimeMs ||
             step.estimated_time_ms ||
             1000) as number,
@@ -136,6 +143,20 @@ export class PlannerAgent {
       throw new Error(
         `Failed to parse plan response: ${error instanceof Error ? error.message : "Unknown error"}`
       );
+    }
+  }
+
+  /**
+   * Models sometimes write "fs.read" for tool "fs" with action "read"
+   */
+  private normalizeTools(plan: Plan, availableTools: string[]): void {
+    for (const step of plan.steps) {
+      if (availableTools.includes(step.tool)) continue;
+      const [tool, action] = String(step.tool).split(/[.:/]/);
+      if (action && availableTools.includes(tool)) {
+        step.tool = tool;
+        step.inputs.action ??= action;
+      }
     }
   }
 
@@ -219,7 +240,7 @@ export class PlannerAgent {
     const userMessage = JSON.stringify(
       {
         goal: input.goal,
-        available_tools: input.availableTools,
+        available_tools: input.toolDescriptions ? undefined : input.availableTools,
         context: {
           ...input.context,
           max_cost: this.config.maxCost,
@@ -233,7 +254,12 @@ export class PlannerAgent {
     return {
       messages: [
         { role: "system", content: PLANNER_SYSTEM_PROMPT },
-        { role: "user", content: userMessage },
+        {
+          role: "user",
+          content: input.toolDescriptions
+            ? `Tools:\n${input.toolDescriptions}\n\n${userMessage}`
+            : userMessage,
+        },
       ],
     };
   }
@@ -284,4 +310,10 @@ export class PlannerAgent {
 
     return levels;
   }
+}
+
+function toIds(value: unknown): number[] | null {
+  if (value === null || value === undefined) return null;
+  const ids = (Array.isArray(value) ? value : [value]).map(Number).filter(Number.isFinite);
+  return ids.length > 0 ? ids : null;
 }

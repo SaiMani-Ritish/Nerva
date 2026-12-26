@@ -3,7 +3,9 @@
  */
 
 import { promises as fs } from "fs";
+import { existsSync } from "fs";
 import * as path from "path";
+import { fileURLToPath } from "url";
 import * as yaml from "js-yaml";
 import type {
   NervaConfig,
@@ -46,6 +48,26 @@ const ENV_MAPPINGS: EnvVarMapping[] = [
 ];
 
 /**
+ * Pick the config directory: explicit argument, NERVA_CONFIG_DIR, ./config,
+ * then the config that ships with Nerva (so it can run in any folder)
+ */
+function resolveConfigDir(explicit?: string): string {
+  if (explicit) return path.resolve(explicit);
+  if (process.env.NERVA_CONFIG_DIR) return path.resolve(process.env.NERVA_CONFIG_DIR);
+
+  const local = path.resolve(process.cwd(), "config");
+  if (existsSync(path.join(local, "policies.yaml"))) return local;
+
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  while (dir !== path.dirname(dir)) {
+    const bundled = path.join(dir, "config");
+    if (existsSync(path.join(bundled, "policies.yaml"))) return bundled;
+    dir = path.dirname(dir);
+  }
+  return local;
+}
+
+/**
  * Configuration loader
  */
 export class ConfigLoader {
@@ -54,7 +76,7 @@ export class ConfigLoader {
   private errors: ConfigValidationError[] = [];
 
   constructor(configDir?: string) {
-    this.configDir = configDir || path.resolve(process.cwd(), "config");
+    this.configDir = resolveConfigDir(configDir);
   }
 
   /**
@@ -89,9 +111,10 @@ export class ConfigLoader {
     this.validate(config);
 
     if (this.errors.length > 0) {
-      console.warn("Configuration warnings:");
+      // stderr, so piped output from "nerva ask" stays clean
+      console.error("Configuration warnings:");
       for (const error of this.errors) {
-        console.warn(`  - ${error.path}: ${error.message}`);
+        console.error(`  - ${error.path}: ${error.message}`);
       }
     }
 
@@ -224,9 +247,23 @@ export class ConfigLoader {
     const audit = raw.audit as Record<string, unknown> || {};
     const rateLimit = net.rate_limit as Record<string, number> || {};
 
+    const approvals = raw.approvals as Record<string, unknown> || {};
+    const approvalMode = approvals.mode ?? defaults.approvals.mode;
+    if (!["ask", "auto", "readonly"].includes(String(approvalMode))) {
+      this.errors.push({
+        path: "policies.approvals.mode",
+        message: `Unknown mode "${approvalMode}", using "ask" (choose ask, auto or readonly)`,
+        value: approvalMode,
+      });
+    }
+
     return {
+      approvals: {
+        mode: approvalMode === "auto" || approvalMode === "readonly" ? approvalMode : "ask",
+      },
       filesystem: {
         allowRoots: (fs.allow_roots as string[]) || defaults.filesystem.allowRoots,
+        readRoots: (fs.read_roots as string[]) || defaults.filesystem.readRoots,
         denyPatterns: (fs.deny_patterns as string[]) || defaults.filesystem.denyPatterns,
         denyPaths: (fs.deny_paths as string[]) || defaults.filesystem.denyPaths,
         maxFileSize: Number(fs.max_file_size || defaults.filesystem.maxFileSize),

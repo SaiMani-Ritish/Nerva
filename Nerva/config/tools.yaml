@@ -12,7 +12,7 @@ tools:
     enabled: true
     description: "HTTP requests and web search"
     search_provider: duckduckgo
-    user_agent: "Nerva/0.2.0"
+    user_agent: "Mozilla/5.0 (compatible; Nerva/0.3)"
 
   # Process tool
   process:

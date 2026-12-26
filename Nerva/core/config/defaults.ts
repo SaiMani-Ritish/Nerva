@@ -2,7 +2,7 @@
  * Default configuration values
  */
 
-import type { NervaConfig } from "./types";
+import type { NervaConfig } from "./types.js";
 
 /**
  * Get default configuration
@@ -50,7 +50,6 @@ export function getDefaults(): NervaConfig {
           enabled: true,
           description: "HTTP requests and web search",
           searchProvider: "duckduckgo",
-          userAgent: "Nerva/0.1.0",
         },
         process: {
           enabled: true,
@@ -60,9 +59,22 @@ export function getDefaults(): NervaConfig {
     },
 
     policies: {
+      approvals: { mode: "ask" },
+
       filesystem: {
         allowRoots: ["./workspace", "./scratch"],
-        denyPatterns: [".*", "**/node_modules/**", "**/.git/**"],
+        readRoots: ["."],
+        denyPatterns: [
+          ".*",
+          "**/node_modules/**",
+          "*.pem",
+          "*.key",
+          "*.pfx",
+          "*.p12",
+          "id_rsa*",
+          "id_ed25519*",
+          "secrets.*",
+        ],
         denyPaths: ["/etc", "/usr", "/System", "/Windows"],
         maxFileSize: 10 * 1024 * 1024, // 10 MB
         maxReadFiles: 100,
@@ -210,6 +222,10 @@ export function mergeWithDefaults(
       },
     },
     policies: {
+      approvals: {
+        ...defaults.policies.approvals,
+        ...userConfig.policies?.approvals,
+      },
       filesystem: {
         ...defaults.policies.filesystem,
         ...userConfig.policies?.filesystem,

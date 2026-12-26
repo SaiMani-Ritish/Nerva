@@ -6,6 +6,7 @@ import { promises as fs } from "fs";
 import * as path from "path";
 import { execFile } from "child_process";
 import type { Tool, ToolResult } from "./types.js";
+import { resolveCommand } from "./exec.js";
 
 export interface CodeInput {
   action: "analyze" | "refactor" | "explain" | "lint" | "dependencies" | "complexity";
@@ -16,7 +17,7 @@ export interface CodeInput {
 
 export class CodeTool implements Tool {
   name = "code";
-  description = "Code analysis, explanation, linting, and refactoring";
+  description = "Code metrics: size, structure, lint, dependencies, complexity";
   parameters = {
     type: "object",
     properties: {
@@ -142,24 +143,36 @@ export class CodeTool implements Tool {
       case "typescript":
       case "javascript":
         cmd = "npx";
-        args = ["eslint", "--no-error-on-unmatched-pattern", filePath];
+        args = ["--no-install", "eslint", "--no-error-on-unmatched-pattern", filePath];
         break;
       case "python":
-        cmd = "python3";
+        cmd = process.platform === "win32" ? "python" : "python3";
         args = ["-m", "flake8", filePath];
         break;
       default:
         return `No linter configured for ${language}. Supported: typescript, javascript, python.`;
     }
 
-    return new Promise((resolve) => {
-      execFile(cmd, args, { timeout: 30_000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-        if (err) {
-          resolve(stdout.trim() || stderr.trim() || "Lint completed with issues.");
-          return;
+    const resolved = resolveCommand(cmd, args);
+    return new Promise((resolve, reject) => {
+      execFile(
+        resolved.file,
+        resolved.args,
+        {
+          timeout: 30_000,
+          maxBuffer: 1024 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: resolved.windowsVerbatimArguments,
+        },
+        (err, stdout, stderr) => {
+          // Linters print findings to stdout; without any, a failure is a real error
+          if (err && !stdout.trim()) {
+            reject(new Error(`Linter failed: ${stderr.trim() || err.message}`));
+            return;
+          }
+          resolve(stdout.trim() || "No lint issues found.");
         }
-        resolve(stdout.trim() || "No lint issues found.");
-      });
+      );
     });
   }
 

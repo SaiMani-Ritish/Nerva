@@ -2,71 +2,57 @@
  * Intent parser - converts natural language to structured intent
  */
 
-import type { Intent } from "./types.js";
+import type { Intent, Message } from "./types.js";
 import type { ModelAdapter, Prompt } from "../models/types.js";
+import { extractJson } from "../models/json.js";
+import { OllamaConnectionError } from "../models/ollama-adapter.js";
 
 export interface IntentParserConfig {
   confidenceThreshold?: number;
   availableTools?: string[];
 }
 
-const INTENT_SYSTEM_PROMPT = `You are an intent parser for Nerva, an LLM-native agent harness. Your role is to analyze user input and extract structured intent.
-
-## Output Format
-
-Return a valid JSON object:
-
-{
-  "action": string,           // The primary action (e.g., "read", "write", "search", "fetch", "run")
-  "target": string | null,    // The target of the action (e.g., file path, URL, command)
-  "parameters": object,       // Additional parameters for the action
-  "complexity": "simple" | "complex",  // Whether this needs planning
-  "confidence": number,       // 0-1 confidence in the interpretation
-  "needsClarification": boolean,
-  "clarificationQuestions": string[]   // Questions if clarification needed
+export interface ParseOptions {
+  /** Recent conversation, so follow-ups like "now do the other one" make sense */
+  history?: Message[];
+  signal?: AbortSignal;
 }
 
-## Classification Rules
+const INTENT_SYSTEM_PROMPT = `You sort requests for Nerva, an assistant that can use tools on the user's computer. Reply with one JSON object.
 
-### Simple (Direct Execution)
-- Single, clear action
-- Explicit target
-- No dependencies between steps
-- Examples: "read file.txt", "list files in /home", "fetch https://api.com"
+Fields:
+- "action": one lowercase verb. Use "chat" when no tool is needed.
+- "target": the file, URL, search text or command it acts on, or null
+- "parameters": object with extra details, usually {}
+- "complexity": "simple" or "complex"
+- "confidence": 0 to 1
+- "needsClarification": true only if you cannot act without an answer
+- "clarificationQuestions": array of strings, usually []
 
-### Complex (Needs Planning)
-- Multiple steps required
-- Dependencies between actions
-- Vague or high-level goals
-- Keywords: "and then", "after", "first...then", "research", "analyze", "create project"
-- Examples: "research transformers and summarize", "refactor all JS files to TypeScript"
+How to choose:
+1. Greetings, general knowledge, opinions, writing help, questions about the conversation or about you: action "chat", complexity "simple", confidence 0.95.
+2. Anything about the user's files, project, git history or the live web needs tools: complexity "complex". This includes summarizing, comparing, or doing several things.
+3. Prefer acting over asking. If a sensible default exists, use it and set needsClarification to false.
 
-### Needs Clarification
-- Ambiguous target
-- Missing required information
-- Multiple interpretations possible
-- confidence < 0.6
+Examples:
+"hello there" -> {"action":"chat","target":null,"parameters":{},"complexity":"simple","confidence":0.95,"needsClarification":false,"clarificationQuestions":[]}
+"what does a mutex do?" -> {"action":"chat","target":"mutex","parameters":{},"complexity":"simple","confidence":0.95,"needsClarification":false,"clarificationQuestions":[]}
+"what version is in package.json" -> {"action":"answer","target":"package.json","parameters":{},"complexity":"complex","confidence":0.95,"needsClarification":false,"clarificationQuestions":[]}
+"what changed in this repo this week" -> {"action":"summarize","target":"git history","parameters":{},"complexity":"complex","confidence":0.95,"needsClarification":false,"clarificationQuestions":[]}`;
 
-## Action Mapping
-
-Common actions to extract:
-- read, write, list, search, create, delete, copy, move (file operations)
-- fetch, download, request, get, post (web operations)
-- run, execute, command (process operations)
-- commit, push, pull, diff, log, branch, checkout, stage, clone (git operations)
-- analyze, refactor, lint, explain (code operations)
-- copy, paste, clipboard (clipboard operations)
-- query, select, insert, update (database operations)
-- container, deploy (docker operations)
-- pdf, extract (PDF operations)
-- ssh, remote (SSH operations)
-- send, email, mail (email operations)
-- schedule, meeting, calendar, appointment (calendar operations)
-- describe, ocr, image (image operations)
-- transcribe, speak, record (audio operations)
-- screenshot, capture (screenshot operations)
-- summarize, explain, analyze (LLM operations)
-- plan, research, build (complex multi-step operations)`;
+const INTENT_SCHEMA = {
+  type: "object",
+  properties: {
+    action: { type: "string" },
+    target: { type: ["string", "null"] },
+    parameters: { type: "object" },
+    complexity: { type: "string", enum: ["simple", "complex"] },
+    confidence: { type: "number" },
+    needsClarification: { type: "boolean" },
+    clarificationQuestions: { type: "array", items: { type: "string" } },
+  },
+  required: ["action", "target", "complexity", "confidence", "needsClarification"],
+};
 
 export class IntentParser {
   private modelAdapter?: ModelAdapter;
@@ -90,30 +76,35 @@ export class IntentParser {
   /**
    * Parse natural language input into structured intent
    */
-  async parse(input: string): Promise<Intent> {
+  async parse(input: string, options: ParseOptions = {}): Promise<Intent> {
     // If no model adapter, use heuristic parsing
     if (!this.modelAdapter) {
       return this.parseHeuristic(input);
     }
 
     try {
-      return await this.parseLLM(input);
+      return await this.parseLLM(input, options);
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       // Fallback to heuristic on LLM failure
-      console.warn("LLM parsing failed, using heuristic:", error);
-      return this.parseHeuristic(input);
+      const intent = this.parseHeuristic(input);
+      // Asking for details won't help if the real problem is the connection
+      if (intent.needsClarification && error instanceof OllamaConnectionError) throw error;
+      return intent;
     }
   }
 
   /**
    * Parse using LLM
    */
-  private async parseLLM(input: string): Promise<Intent> {
-    const prompt = this.buildPrompt(input);
+  private async parseLLM(input: string, options: ParseOptions): Promise<Intent> {
+    const prompt = this.buildPrompt(input, options.history ?? []);
 
     const response = await this.modelAdapter!.generate(prompt, {
       maxTokens: 500,
-      temperature: 0.1, // Low temperature for structured output
+      temperature: 0, // Same input, same intent
+      format: INTENT_SCHEMA,
+      signal: options.signal,
     });
 
     return this.parseResponse(response.text, input);
@@ -122,8 +113,16 @@ export class IntentParser {
   /**
    * Build the LLM prompt
    */
-  private buildPrompt(input: string): Prompt {
-    let userMessage = `Parse this user input:\n\n"${input}"`;
+  private buildPrompt(input: string, history: Message[]): Prompt {
+    let userMessage = "";
+    if (history.length > 0) {
+      const recent = history
+        .slice(-4)
+        .map((m) => `${m.role}: ${m.content.slice(0, 300)}`)
+        .join("\n");
+      userMessage += `Conversation so far:\n${recent}\n\n`;
+    }
+    userMessage += `Parse this user input:\n\n"${input}"`;
 
     if (this.config.availableTools && this.config.availableTools.length > 0) {
       userMessage += `\n\nAvailable tools: ${this.config.availableTools.join(", ")}`;
@@ -141,15 +140,9 @@ export class IntentParser {
    * Parse LLM response into Intent
    */
   private parseResponse(text: string, originalInput: string): Intent {
-    // Extract JSON from response
-    let jsonStr = text;
-    const jsonMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (jsonMatch) {
-      jsonStr = jsonMatch[1].trim();
-    }
-
     try {
-      const parsed = JSON.parse(jsonStr);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const parsed = extractJson(text) as any;
 
       const intent: Intent = {
         action: parsed.action || "unknown",

@@ -19,8 +19,8 @@ describe("ProcessTool", () => {
     tool = new ProcessTool({
       whitelist: ["echo", "ls"],
       blacklist: ["rm"],
-      timeout_seconds: 1,
-      max_output_size: 1024 * 1024,
+      timeoutSeconds: 1,
+      maxOutputSize: 1024 * 1024,
     });
     vi.resetAllMocks();
 

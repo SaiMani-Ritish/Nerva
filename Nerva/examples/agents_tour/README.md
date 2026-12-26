@@ -1,24 +1,10 @@
-# Agents Tour Example
+# Agents tour
 
-Demonstrates the planner + executor + summarizer agent loop.
+Uses the planner, executor and summarizer directly, without the kernel. It plans how to read a document, runs the plan with progress updates, and summarizes the result.
 
-## What This Demonstrates
-
-- Creating a complex goal
-- Planner agent breaking it into steps
-- Executor agent running the plan
-- Summarizer agent compressing results
-- Streaming progress updates
-
-## Running
+Run from the `Nerva/` app folder, with Ollama running:
 
 ```bash
-cd examples/agents_tour
-npm install
-npm start
+pnpm build
+node dist/examples/agents_tour/index.js
 ```
-
-## Code
-
-See `index.ts` for the complete example.
-

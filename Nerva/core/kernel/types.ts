@@ -17,6 +17,8 @@ export interface Context {
   userId: string;
   history: Message[];
   metadata: Record<string, unknown>;
+  /** Cancels the request */
+  signal?: AbortSignal;
 }
 
 export interface Message {
@@ -45,6 +47,8 @@ export interface KernelConfig {
   toolsEnabled: string[];
   agentsEnabled: string[];
   memoryConfig: MemoryConfig;
+  /** What to do when a tool wants to change something. Default: "ask" */
+  approvalMode?: "ask" | "auto" | "readonly";
 }
 
 export interface MemoryConfig {

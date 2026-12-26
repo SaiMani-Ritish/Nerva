@@ -1,24 +1,8 @@
-Here are all the commands to run Nerva and use each of the 15 tools:
+# Tool reference
 
-## Starting Nerva
+Every tool, with examples to type in the Nerva shell. To install Nerva and connect a model, see the [user guide](README.md).
 
-```bash
-# Build first (if not already built)
-cd Nerva
-pnpm build
-
-# Start the interactive shell
-pnpm start
-
-# Or run directly
-node dist/packages/cli/index.js
-```
-
-Make sure Ollama is running with your model:
-```bash
-ollama serve
-ollama pull qwen2.5:1.5b
-```
+Seven tools are on by default. The other eight need setup first; they are marked below as disabled by default.
 
 ---
 
@@ -27,10 +11,12 @@ ollama pull qwen2.5:1.5b
 ### 1. File Operations (`fs`)
 ```
 read package.json
-write "hello world" to notes.txt
+write "hello world" to workspace/notes.txt
 list files in src/
 search for "TODO" in the codebase
 ```
+
+> Nerva reads anything in the folder you start it in, except hidden files and keys. It writes only to `workspace/`, `scratch/` and `examples/`. Add folders in `config/policies.yaml`.
 
 ### 2. Web Requests (`web`)
 ```
@@ -40,10 +26,12 @@ search the web for "TypeScript best practices"
 
 ### 3. System Commands (`process`)
 ```
-run ls -la
+run node --version
 execute npm --version
-run echo "hello"
+!npm test
 ```
+
+> Nerva asks before running any command. Only programs in `commands.whitelist` in `config/policies.yaml` can run.
 
 ### 4. Git (`git`)
 ```
@@ -51,11 +39,9 @@ git status
 commit my changes with message "fix bug"
 diff
 log
-branch feature/new-tool
 checkout main
 pull
 stage src/
-clone https://github.com/user/repo.git
 ```
 
 > Note: `push` is disabled by default. Enable it in `config/policies.yaml` by setting `git.allow_push: true`.
@@ -185,4 +171,4 @@ database:
   enabled: true    # was false
 ```
 
-Then rebuild: `pnpm build && pnpm start`
+Then restart Nerva.

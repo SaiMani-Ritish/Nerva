@@ -1,5 +1,7 @@
 # Cloud LLM Adapters
 
+> **Not implemented.** This is a design sketch for OpenAI and Anthropic. Nerva runs on Ollama; see [core/models](../../core/models/README.md).
+
 Integrations with cloud LLM providers.
 
 ## Supported Providers
@@ -36,4 +38,3 @@ const adapter = new OpenAIAdapter({
 
 const output = await adapter.generate({ messages: [...] });
 ```
-

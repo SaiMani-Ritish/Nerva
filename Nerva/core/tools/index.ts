@@ -17,7 +17,8 @@ import { CalendarTool } from "./calendar.js";
 import { ImageTool } from "./image.js";
 import { AudioTool } from "./audio.js";
 import { ScreenshotTool } from "./screenshot.js";
-import { loadConfig } from "../config/index.js";
+import { loadConfig, type NervaConfig } from "../config/index.js";
+import { PathGuard, withPathGuard } from "./path-guard.js";
 import type { Tool } from "./types.js";
 
 export { FilesystemTool } from "./fs.js";
@@ -42,22 +43,30 @@ export type * from "./types.js";
  * Initialize all tools with configuration.
  * Only enabled tools (from tools.yaml) are instantiated.
  */
-export async function createTools(): Promise<Tool[]> {
-  const config = await loadConfig();
+export async function createTools(loaded?: NervaConfig): Promise<Tool[]> {
+  const config = loaded ?? (await loadConfig());
   const toolsCfg = config.tools?.tools || {};
   const policies = config.policies as any;
   const tools: Tool[] = [];
+  // Every tool that reads or writes files goes through the same sandbox
+  const guard = new PathGuard(policies.filesystem);
 
-  // Core tools — always loaded
+  // Core tools — always loaded (the CLI skips any that are disabled)
   tools.push(new FilesystemTool(policies.filesystem));
-  tools.push(new WebTool(policies.network));
-  tools.push(new ProcessTool(policies.commands));
+  tools.push(new WebTool(policies.network, toolsCfg.web?.userAgent));
+  tools.push(
+    withPathGuard(
+      new ProcessTool({ ...policies.commands, blockGitPush: !policies.git?.allowPush }),
+      guard,
+      { read: ["cwd"] }
+    )
+  );
 
   if (toolsCfg.git?.enabled !== false) {
     tools.push(new GitTool(policies.git ?? { allowPush: false, allowForcePush: false, allowedRemotes: ["origin"], maxLogCount: 100 }));
   }
   if (toolsCfg.code?.enabled !== false) {
-    tools.push(new CodeTool());
+    tools.push(withPathGuard(new CodeTool(), guard, { read: ["path"] }));
   }
   if (toolsCfg.clipboard?.enabled !== false) {
     tools.push(new ClipboardTool(policies.clipboard ?? { allowRead: true, allowWrite: true, maxContentSize: 1048576 }));
@@ -69,7 +78,7 @@ export async function createTools(): Promise<Tool[]> {
     tools.push(new DatabaseTool(policies.database ?? { allowedDatabases: ["./workspace/*.db"], readOnly: true, allowWrite: false, maxRows: 1000, blockedOperations: ["DROP", "TRUNCATE", "ALTER"], maxQueryTimeSeconds: 10 }));
   }
   if (toolsCfg.pdf?.enabled !== false) {
-    tools.push(new PdfTool());
+    tools.push(withPathGuard(new PdfTool(), guard, { read: ["path"] }));
   }
   if (toolsCfg.ssh?.enabled) {
     tools.push(new SshTool(policies.ssh ?? { allowedHosts: [], blockedCommands: ["rm -rf", "dd"], timeoutSeconds: 30, allowUpload: false, allowDownload: true, maxTransferSize: 52428800 }));
@@ -81,13 +90,13 @@ export async function createTools(): Promise<Tool[]> {
     tools.push(new CalendarTool(policies.calendar ?? { allowCreate: true, allowDelete: false, allowUpdate: true, maxEventsFetch: 50, defaultCalendar: "primary" }));
   }
   if (toolsCfg.image?.enabled) {
-    tools.push(new ImageTool(policies.image ?? { model: "llava:7b", maxImageSize: 20971520, supportedFormats: ["jpg", "jpeg", "png", "gif", "webp", "bmp"] }));
+    tools.push(withPathGuard(new ImageTool(policies.image ?? { model: "llava:7b", maxImageSize: 20971520, supportedFormats: ["jpg", "jpeg", "png", "gif", "webp", "bmp"] }), guard, { read: ["path", "comparePath"] }));
   }
   if (toolsCfg.audio?.enabled) {
-    tools.push(new AudioTool(policies.audio ?? { transcriptionModel: "whisper", ttsEnabled: false, maxAudioSize: 26214400, supportedFormats: ["mp3", "wav", "ogg", "m4a", "flac"] }));
+    tools.push(withPathGuard(new AudioTool(policies.audio ?? { transcriptionModel: "whisper", ttsEnabled: false, maxAudioSize: 26214400, supportedFormats: ["mp3", "wav", "ogg", "m4a", "flac"] }), guard, { read: ["path"], write: ["outputPath"] }));
   }
   if (toolsCfg.screenshot?.enabled) {
-    tools.push(new ScreenshotTool(policies.screenshot ?? { allowCapture: true, outputDirectory: "./scratch", maxCapturesPerMinute: 10 }));
+    tools.push(withPathGuard(new ScreenshotTool(policies.screenshot ?? { allowCapture: true, outputDirectory: "./scratch", maxCapturesPerMinute: 10 }), guard, { write: ["outputPath"] }));
   }
 
   return tools;

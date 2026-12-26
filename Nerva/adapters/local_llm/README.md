@@ -1,5 +1,7 @@
 # Local LLM Adapter
 
+> **Not implemented.** This is a design sketch for llama.cpp. Nerva runs on Ollama; see [core/models](../../core/models/README.md).
+
 Integration with llama.cpp for local model execution.
 
 ## Features
@@ -40,4 +42,3 @@ models:
     context_size: 8192
     gpu_layers: 35
 ```
-

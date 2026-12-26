@@ -1,17 +1,38 @@
 # Security Policies
 # Define sandboxing, rate limits, and access control
 
+# Approvals: what happens when Nerva wants to write, commit or run something
+#   ask      - ask you first (default)
+#   auto     - go ahead without asking
+#   readonly - refuse
+approvals:
+  mode: ask
+
 # Filesystem policies
 filesystem:
+  # Nerva can read AND write here
   allow_roots:
     - ./workspace
     - ./scratch
     - ./examples
 
+  # Nerva can only read here ("." is the folder you start it in)
+  read_roots:
+    - .
+
+  # Never readable or writable. A pattern without a slash matches a file or
+  # folder name at any depth, so ".*" covers .env, .git and other hidden files
   deny_patterns:
     - ".*"
+    - "*.pem"
+    - "*.key"
+    - "*.pfx"
+    - "*.p12"
+    - "id_rsa*"
+    - "id_ed25519*"
+    - "secrets.*"
+    - "api_keys.*"
     - "**/node_modules/**"
-    - "**/.git/**"
     - "**/dist/**"
     - "**/build/**"
 
@@ -31,6 +52,8 @@ network:
   allowed_hosts:
     - "*"
 
+  # Private addresses (10.x, 192.168.x, ...) are always blocked unless listed
+  # by exact host in allowed_hosts
   blocked_hosts:
     - "localhost"
     - "127.0.0.1"

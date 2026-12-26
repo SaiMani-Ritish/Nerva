@@ -1,37 +1,18 @@
-# Nerva Shell
+# Shell
 
-Terminal UI (TUI) for interacting with Nerva.
+The interactive terminal interface. It has no UI dependencies. For keys and commands, see the [user guide](../../README.md).
 
-## Features
+| File | Purpose |
+|------|---------|
+| `shell.ts` | State, commands, Ollama setup, approvals |
+| `renderer.ts` | `composeFrame()` turns a view into lines; `Renderer` writes only the lines that changed |
+| `keys.ts` | Raw input to named keys, including paste |
+| `text.ts` | Cleaning untrusted text, light Markdown, wrapping |
+| `ansi.ts`, `banner.ts` | Colors, boxes, wordmark |
 
-- Single input line with streaming output
-- Command palette (Ctrl+K)
-- Thread management (Ctrl+T)
-- Scratchpad (Ctrl+P)
-- Keyboard-only navigation
-- Status bar with context info
+Two rules to keep:
 
-## Architecture
+- Pass any text Nerva didn't write (files, web pages, model output) through `sanitize()`, so it can't control the terminal.
+- Pasted text, and keys typed just as an approval appears, must never count as consent.
 
-Built with:
-- `blessed` or `ink` for TUI rendering
-- Streaming output display
-- Async event handling
-
-## Usage
-
-```bash
-nerva run shell
-```
-
-## Key Bindings
-
-| Key | Action |
-|-----|--------|
-| Ctrl+K | Command palette |
-| Ctrl+T | Thread list |
-| Ctrl+N | New thread |
-| Ctrl+P | Scratchpad |
-| Ctrl+C | Cancel operation |
-| Ctrl+D | Exit |
-
+Tests in `test/unit/shell/` drive the shell with fake input and output streams.

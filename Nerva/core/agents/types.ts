@@ -47,7 +47,7 @@ export interface Summary {
 }
 
 export type ProgressUpdate =
-  | { type: "progress"; stepId: number; stepTotal: number; action: string; status: "running" | "complete" | "error" }
+  | { type: "progress"; stepId: number; stepTotal: number; action: string; status: "running" | "complete" | "error"; durationMs?: number; error?: string }
   | { type: "retry"; stepId: number; attempt: number; reason: string }
   | { type: "complete"; results: StepResult[]; summary: string };
 

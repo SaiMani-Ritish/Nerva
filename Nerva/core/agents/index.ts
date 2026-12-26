@@ -2,8 +2,8 @@
  * Agents module exports
  */
 
-export { PlannerAgent } from "./planner";
-export { ExecutorAgent } from "./executor";
-export { SummarizerAgent } from "./summarizer";
-export type * from "./types";
+export { PlannerAgent } from "./planner.js";
+export { ExecutorAgent } from "./executor.js";
+export { SummarizerAgent } from "./summarizer.js";
+export type * from "./types.js";
 

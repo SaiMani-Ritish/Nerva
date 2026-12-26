@@ -1,178 +1,75 @@
 # Nerva
 
-**An LLM-native agent harness** for safely planning, routing, executing, and observing tool-using AI workflows. Its Kernel translates natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents.
+**An LLM-native agent harness for your terminal.** Say what you want in plain words. Nerva plans the steps, uses tools on your computer, and asks before it changes anything. It runs on local models through Ollama.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
+```
+  █▄ █  █▀▀  █▀█  █ █  ▄▀█
+  █ ▀█  ██▄  █▀▄  ▀▄▀  █▀█
+  ────────────────────────
+  llm-native agent harness
+
+› find the TODOs in core/ and save them to workspace/todo.md
+
+  ✓ grep "TODO" in core/ 55ms
+  ◐ write workspace/todo.md
+
+ ╭─ Approve? ───────────────────────────────────────────────╮
+ │ Write workspace/todo.md                                  │
+ ╰──────────────────────────────────────────────────────────╯
+  y yes   n no   a always (all file writes, this session)
+```
+
 ## Why Nerva?
 
-I don't like how traditional interfaces force you through windows, menus, and mouse clicks. Nerva lets your express intent to agents directly through natural language — the Nerva Kernel parses what you want and orchestrates the right tools and specialist agents to make it happen. Typing-first, keyboard-driven, no GUI friction.
-
----
+I don't like how traditional interfaces force you through windows, menus, and mouse clicks. Nerva lets you express intent directly in natural language, and the Nerva Kernel works out which tools and agents make it happen. Typing-first, keyboard-driven, no GUI friction.
 
 ## Quickstart
 
-### Prerequisites
-
-- **Node.js 18+** — [Download](https://nodejs.org/)
-- **pnpm** or **npm**
-- **Ollama** — [Download](https://ollama.com/) for local LLM inference
-
-### Install & Run
+You need [Node.js 18+](https://nodejs.org/), [pnpm](https://pnpm.io/) (or npm) and [Ollama](https://ollama.com/download).
 
 ```bash
 git clone https://github.com/SaiMani-Ritish/Nerva.git
 cd Nerva/Nerva
 pnpm install
-
-# Pull a local model
-ollama pull qwen2.5:1.5b
-
-# Build and start
 pnpm build
 pnpm start
 ```
 
-### First Commands
+Nerva finds Ollama, offers to start it, and lets you pick or download a model. There is nothing else to configure.
 
-```
-› read package.json
-› git status
-› analyze core/kernel/kernel.ts
-› Hello, what can you do?
-› help
-```
+Try these first:
 
----
+| Type | What happens |
+|------|--------------|
+| `read package.json` | Runs at once, no model needed |
+| `which license does this project use?` | Finds and reads the right file, then answers |
+| `/review` | Reviews your uncommitted changes |
+| `/` | Shows every command |
 
-## Architecture
-
-Nerva is structured as a policy-governed harness architecture:
+## How it works
 
 ![Nerva Flow Diagram](Nerva_Flow_Diagram.png)
 
-| Harness Concept | Nerva Implementation |
-|-----------------|----------------------|
-| Harness Control Plane | Nerva Kernel (Intent routing & task state) |
-| Session Memory | Context window with token budget & vector store |
-| Governed Capabilities | 15 tool providers & system adapters |
-| Specialist Workers | Planner, Executor, and Summarizer agents |
-| Governance & Policy | Allowlists, execution limits, approval rules |
+1. **Plain commands and workflows** (`git status`, `/todos`) run directly.
+2. **Everything else** goes to the model, which decides whether tools are needed.
+3. The **planner** writes the steps and the **executor** runs them. Policy is checked first, then you are asked about anything that isn't read-only.
+4. The model **answers from the results**.
 
-### Core Concepts
+## Learn more
 
-- **Nerva Kernel** — Control plane responsible for intent interpretation, routing, lifecycle coordination, and policy checks
-- **Context & Memory** — Active session context with token budget management and long-term retrieval
-- **Governed Tools** — Controlled capability providers (filesystem, web, process, git, docker, database, etc.)
-- **Specialist Agents** — Worker agents (Planner, Executor, Summarizer) for complex multi-step tasks
-- **Policies & Guardrails** — Execution limits, approval requirements, and security allowlists
-- **Model Adapters** — Unified interface for Ollama (local) and cloud model providers
-
----
-
-## Built-in Tools (15)
-
-| Tool | Description | Status |
-|------|-------------|--------|
-| `fs` | File operations (read, write, list, search) | Enabled |
-| `web` | HTTP requests and web search | Enabled |
-| `process` | Execute system commands | Enabled |
-| `git` | Git version control (status, commit, diff, log, push, pull) | Enabled |
-| `code` | Code analysis, linting, complexity, refactoring | Enabled |
-| `clipboard` | System clipboard read/write | Enabled |
-| `docker` | Container management (ps, images, logs, start, stop) | Opt-in |
-| `database` | SQLite queries (query, tables, schema) | Opt-in |
-| `pdf` | PDF reading and text extraction | Enabled |
-| `ssh` | Remote server commands via SSH | Opt-in |
-| `email` | Send and read emails via SMTP/IMAP | Opt-in |
-| `calendar` | Google Calendar integration | Opt-in |
-| `image` | Image analysis via Ollama vision models | Opt-in |
-| `audio` | Transcription (Whisper) and text-to-speech | Opt-in |
-| `screenshot` | Screen capture (full, window, region) | Opt-in |
-
-> **Enabled** = works out of the box. **Opt-in** = needs external setup; toggle in `config/tools.yaml`.
-
----
-
-## Security
-
-- **Sandboxed filesystem** — Only access allowed directories
-- **Command whitelist** — Only approved commands can run
-- **Git push disabled by default** — Prevents accidental pushes
-- **Database read-only by default** — No accidental writes
-- **SSH hosts must be whitelisted** — No surprise connections
-- **Email send disabled by default** — No spam risk
-- **Rate limiting** — Protection against runaway requests
-- **Secret redaction** — Sensitive data never logged
-
----
-
-## Configuration
-
-Config files live in `config/`:
-
-```
-config/
-├── models.yaml      # Model definitions
-├── tools.yaml       # Tool enable/disable + settings
-└── policies.yaml    # Security policies for all 15 tools
-```
-
-### Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `OLLAMA_MODEL` | Ollama model name (default: `qwen2.5:1.5b`) |
-| `OLLAMA_HOST` | Ollama server URL (default: `http://localhost:11434`) |
-| `NERVA_LOG_LEVEL` | Logging level (debug, info, warn, error) |
-| `NERVA_CONFIG_DIR` | Custom config directory |
-
----
-
-## Shell Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl+K` | Open command palette |
-| `Ctrl+T` | Thread selector (multiple conversations) |
-| `Ctrl+P` | Scratchpad for notes |
-| `↑` / `↓` | Browse command history |
-| `?` | Help menu |
-| `Ctrl+C` | Exit Nerva |
-
----
-
-## Repository Structure
-
-```
-Nerva/
-├── core/                 # Harness core / control plane
-│   ├── kernel/           # Intent parsing, routing, orchestration
-│   ├── memory/           # Context manager, vector store, logger
-│   ├── tools/            # 15 tool implementations
-│   ├── agents/           # Planner, Executor, Summarizer
-│   ├── models/           # Ollama, OpenAI, Gemini adapters
-│   └── config/           # Config loader, types, defaults
-├── apps/shell/           # Terminal UI (TUI)
-├── packages/cli/         # CLI entry point
-├── config/               # YAML configuration
-├── docs/                 # Architecture & prompt docs
-└── test/                 # Unit & E2E tests
-```
-
----
-
-## Contributing
-
-See [CONTRIBUTING.md](Nerva/CONTRIBUTING.md) for setup instructions, code style, commit conventions, and prompt hygiene best practices.
+- [User guide](Nerva/README.md): commands, tools, safety, configuration
+- [Demo guide](Nerva/docs/DEMO.md): a five-minute walkthrough
+- [Tool reference](Nerva/run.md): all 15 tools and how to switch them on
+- [Architecture](Nerva/docs/architecture.md) and [contributing](Nerva/CONTRIBUTING.md)
 
 ## License
 
-Licensed under [Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE)
 
 ---
 
 **Building to understand AI workflows and learn something from it.**
-

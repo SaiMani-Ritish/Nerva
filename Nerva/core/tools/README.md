@@ -1,32 +1,25 @@
 # Tools
 
-Standard tools for Nerva, analogous to device drivers in a traditional OS.
+What Nerva can do on your computer. The [tool reference](../../run.md) shows how to use each one.
 
-## Available Tools
-
-- `fs.ts` - Filesystem operations (read, write, list, search)
-- `web.ts` - HTTP requests and web scraping
-- `process.ts` - Command execution
-- `clipboard.ts` - Clipboard access (future)
-- `system.ts` - System information (future)
-
-## Tool Interface
-
-All tools implement the `Tool` interface:
+Every tool implements `Tool` from `types.ts`:
 
 ```typescript
 interface Tool {
   name: string;
   description: string;
   parameters: JSONSchema;
+  check?(input: unknown): Promise<void>; // throws if policy forbids the call
   execute(input: unknown): Promise<ToolResult>;
 }
 ```
 
-## Security
+`check` runs before the user is asked, so nobody is asked to approve something that would be refused anyway.
 
-All tools respect policies defined in `config/policies.yaml`:
-- Filesystem: sandboxed to allowed roots
-- Web: allowlist and rate limiting
-- Process: command whitelist and timeouts
+| File | Purpose |
+|------|---------|
+| `index.ts` | Creates the tools from configuration |
+| `path-guard.ts` | The one place that decides which paths may be read or written |
+| `exec.ts` | Splits command lines and finds programs, without a shell |
 
+A tool that takes a path must use the path guard. New operations need approval unless they are listed as read-only in `core/kernel/approvals.ts`.

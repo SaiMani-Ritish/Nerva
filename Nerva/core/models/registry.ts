@@ -5,10 +5,10 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import * as yaml from "js-yaml";
-import type { ModelAdapter } from "./types";
-import { OpenAIAdapter } from "./openai-adapter";
-import { LocalAdapter } from "./local-adapter";
-import { FallbackAdapter } from "./fallback-adapter";
+import type { ModelAdapter } from "./types.js";
+import { OpenAIAdapter } from "./openai-adapter.js";
+import { LocalAdapter } from "./local-adapter.js";
+import { FallbackAdapter } from "./fallback-adapter.js";
 
 export interface ModelDefinition {
   name: string;

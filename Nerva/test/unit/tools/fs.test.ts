@@ -16,10 +16,10 @@ describe("FilesystemTool", () => {
     fs.mkdirSync(sandboxRoot);
     
     tool = new FilesystemTool({
-        allow_roots: [sandboxRoot],
-        deny_patterns: [],
-        deny_paths: [],
-        max_file_size: 1024 * 1024,
+        allowRoots: [sandboxRoot],
+        denyPatterns: [],
+        denyPaths: [],
+        maxFileSize: 1024 * 1024,
     });
   });
 
@@ -131,13 +131,12 @@ describe("FilesystemTool", () => {
   });
 
   it("should enforce deny patterns", async () => {
-    const secretPath = path.join(sandboxRoot, "id_rsa"); // Matches deny pattern? No, we didn't add one.
-    // We need to re-init tool with deny patterns for this test
+    const secretPath = path.join(sandboxRoot, "id_rsa");
     const policyTool = new FilesystemTool({
-        allow_roots: [sandboxRoot],
-        deny_patterns: ["id_rsa", ".*\\.key"],
-        deny_paths: [],
-        max_file_size: 1024 * 1024,
+        allowRoots: [sandboxRoot],
+        denyPatterns: ["id_rsa", "*.key"],
+        denyPaths: [],
+        maxFileSize: 1024 * 1024,
     });
 
     const result = await policyTool.execute({

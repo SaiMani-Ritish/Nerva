@@ -8,7 +8,8 @@ Fast, focused tests for individual components.
 - `memory/` - Context manager, vector store tests
 - `tools/` - Tool implementation tests
 - `agents/` - Agent tests (with mocked LLM)
-- `models/` - Model adapter tests (with mocked APIs)
+- `models/` - Model adapter and Ollama connection tests (with fake servers)
+- `shell/` - Terminal interface tests (with fake input and output)
 
 ## Running Tests
 
@@ -17,7 +18,7 @@ Fast, focused tests for individual components.
 pnpm test:unit
 
 # Specific test file
-pnpm test:unit core/kernel/router.test.ts
+npx vitest run test/unit/kernel/router.test.ts
 
 # Watch mode
 pnpm test:unit --watch

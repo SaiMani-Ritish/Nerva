@@ -11,10 +11,20 @@ import type {
   Embedding,
   ModelCapabilities,
 } from "./types.js";
+import { readLines, readOllamaError } from "./ollama-http.js";
 
 export interface OllamaAdapterConfig {
   model?: string;
   baseUrl?: string;
+  contextLength?: number;
+}
+
+/** Thrown when nothing answers at the Ollama address */
+export class OllamaConnectionError extends Error {
+  constructor(url: string) {
+    super(`Can't reach Ollama at ${url}. In Nerva, type /connect to start it`);
+    this.name = "OllamaConnectionError";
+  }
 }
 
 interface OllamaMessage {
@@ -26,10 +36,14 @@ interface OllamaChatRequest {
   model: string;
   messages: OllamaMessage[];
   stream: boolean;
+  think: boolean;
+  keep_alive: string;
+  format?: "json" | Record<string, unknown>;
   options?: {
     temperature?: number;
     num_predict?: number;
     stop?: string[];
+    num_ctx?: number;
   };
 }
 
@@ -40,6 +54,8 @@ interface OllamaChatResponse {
     content: string;
   };
   done: boolean;
+  done_reason?: string;
+  error?: string;
   total_duration?: number;
   prompt_eval_count?: number;
   eval_count?: number;
@@ -73,13 +89,21 @@ interface OllamaTagEntry {
 /** Default Ollama model used by Nerva */
 export const DEFAULT_OLLAMA_MODEL = "gemma4";
 
+/** Context window requested from Ollama; its own default is often smaller */
+const DEFAULT_CONTEXT_LENGTH = 8192;
+
+const DEFAULT_URL = "http://127.0.0.1:11434";
+
 export class OllamaAdapter implements ModelAdapter {
   private model: string;
   private baseUrl: string;
+  private contextLength: number;
 
   constructor(config: OllamaAdapterConfig = {}) {
     this.model = config.model || DEFAULT_OLLAMA_MODEL;
-    this.baseUrl = config.baseUrl || "http://localhost:11434";
+    this.baseUrl = config.baseUrl || DEFAULT_URL;
+    this.contextLength =
+      config.contextLength || Number(process.env.OLLAMA_NUM_CTX) || DEFAULT_CONTEXT_LENGTH;
   }
 
   /**
@@ -97,129 +121,140 @@ export class OllamaAdapter implements ModelAdapter {
   }
 
   /**
+   * Connect to a different server
+   */
+  setBaseUrl(url: string): void {
+    this.baseUrl = url;
+  }
+
+  /**
    * List locally installed models (equivalent of `ollama list`)
    */
   async listModels(): Promise<OllamaModelInfo[]> {
-    try {
-      const response = await fetch(`${this.baseUrl}/api/tags`);
+    const response = await this.request("/api/tags");
+    const data = (await response.json()) as { models?: OllamaTagEntry[] };
 
-      if (!response.ok) {
-        throw new Error(`Ollama error: ${response.status} - ${await response.text()}`);
-      }
-
-      const data = (await response.json()) as { models?: OllamaTagEntry[] };
-
-      return (data.models || []).map((m) => ({
-        name: m.name,
-        sizeBytes: m.size,
-        parameterSize: m.details?.parameter_size,
-        quantization: m.details?.quantization_level,
-        modifiedAt: m.modified_at,
-        family: m.details?.family,
-      }));
-    } catch (error) {
-      if ((error as Error).message.includes("ECONNREFUSED")) {
-        throw new Error(
-          "Ollama not running. Start it with: ollama serve\n" +
-          "Or install from: https://ollama.com/download"
-        );
-      }
-      throw error;
-    }
+    return (data.models || []).map((m) => ({
+      name: m.name,
+      sizeBytes: m.size,
+      parameterSize: m.details?.parameter_size,
+      quantization: m.details?.quantization_level,
+      modifiedAt: m.modified_at,
+      family: m.details?.family,
+    }));
   }
 
   async generate(prompt: Prompt, options: GenOptions = {}): Promise<LLMOutput> {
-    const messages: OllamaMessage[] = prompt.messages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
-
     const requestBody: OllamaChatRequest = {
       model: this.model,
-      messages,
-      stream: false,
+      messages: prompt.messages.map(({ role, content }) => ({ role, content })),
+      stream: options.onToken !== undefined,
+      think: false, // Reasoning models would otherwise spend the token budget thinking
+      keep_alive: "15m",
+      format: options.format,
       options: {
-        temperature: options.temperature || 0.7,
-        num_predict: options.maxTokens || 2048,
+        temperature: options.temperature ?? 0.7,
+        num_predict: options.maxTokens ?? 2048,
         stop: options.stopSequences,
+        num_ctx: this.contextLength,
       },
     };
 
-    try {
-      const response = await fetch(`${this.baseUrl}/api/chat`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(requestBody),
-      });
+    const response = await this.request("/api/chat", requestBody, options.signal);
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Ollama error: ${response.status} - ${errorText}`);
+    let text = "";
+    let last: OllamaChatResponse | undefined;
+    if (options.onToken && response.body) {
+      for await (const line of readLines(response.body)) {
+        last = JSON.parse(line) as OllamaChatResponse;
+        if (last.error) throw new Error(`Ollama error: ${last.error}`);
+        const piece = last.message?.content ?? "";
+        text += piece;
+        if (piece) options.onToken(piece);
       }
-
-      const data = (await response.json()) as OllamaChatResponse;
-
-      return {
-        text: data.message.content,
-        finishReason: "stop",
-        usage: {
-          promptTokens: data.prompt_eval_count || 0,
-          completionTokens: data.eval_count || 0,
-          totalTokens: (data.prompt_eval_count || 0) + (data.eval_count || 0),
-        },
-        metadata: {
-          model: this.model,
-          totalDuration: data.total_duration,
-        },
-      };
-    } catch (error) {
-      if ((error as Error).message.includes("ECONNREFUSED")) {
-        throw new Error(
-          "Ollama not running. Start it with: ollama serve\n" +
-          "Or install from: https://ollama.com/download"
-        );
-      }
-      throw error;
+    } else {
+      last = (await response.json()) as OllamaChatResponse;
+      text = last.message.content;
     }
+
+    const promptTokens = last?.prompt_eval_count || 0;
+    const completionTokens = last?.eval_count || 0;
+    return {
+      text,
+      finishReason: last?.done_reason === "length" ? "length" : "stop",
+      usage: {
+        promptTokens,
+        completionTokens,
+        totalTokens: promptTokens + completionTokens,
+      },
+      metadata: {
+        model: this.model,
+        totalDuration: last?.total_duration,
+      },
+    };
+  }
+
+  /**
+   * Load the model into memory. The first load can take a minute or more, so
+   * the app does this at startup instead of on the first question.
+   */
+  async warmUp(signal?: AbortSignal): Promise<void> {
+    const response = await this.request(
+      "/api/chat",
+      {
+        model: this.model,
+        messages: [],
+        stream: false,
+        keep_alive: "15m",
+        // Must match generate(), or Ollama loads the model a second time
+        options: { num_ctx: this.contextLength },
+      },
+      signal
+    );
+    await response.text();
   }
 
   async embed(text: string): Promise<Embedding> {
+    const response = await this.request("/api/embeddings", {
+      model: this.model,
+      prompt: text,
+    });
+    const data = (await response.json()) as OllamaEmbedResponse;
+    return {
+      vector: data.embedding,
+      model: this.model,
+    };
+  }
+
+  /**
+   * GET, or POST when a body is given. Failures become readable errors.
+   */
+  private async request(
+    endpoint: string,
+    body?: unknown,
+    signal?: AbortSignal
+  ): Promise<Response> {
+    let response: Response;
     try {
-      const response = await fetch(`${this.baseUrl}/api/embeddings`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: this.model,
-          prompt: text,
-        }),
+      response = await fetch(`${this.baseUrl}${endpoint}`, {
+        method: body ? "POST" : "GET",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+        signal,
       });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Ollama embedding error: ${response.status} - ${errorText}`);
-      }
-
-      const data = (await response.json()) as OllamaEmbedResponse;
-
-      return {
-        vector: data.embedding,
-        model: this.model,
-      };
     } catch (error) {
-      if ((error as Error).message.includes("ECONNREFUSED")) {
-        throw new Error("Ollama not running. Start it with: ollama serve");
-      }
-      throw error;
+      if (signal?.aborted) throw error;
+      throw new OllamaConnectionError(this.baseUrl);
     }
+    if (!response.ok) {
+      throw new Error(`Ollama error: ${await readOllamaError(response)}`);
+    }
+    return response;
   }
 
   getCapabilities(): ModelCapabilities {
     return {
-      maxContextLength: 32768,
+      maxContextLength: this.contextLength,
       supportsStreaming: true,
       supportsEmbedding: true,
       costPerToken: 0, // Free!
@@ -231,30 +266,13 @@ export class OllamaAdapter implements ModelAdapter {
    */
   async checkHealth(): Promise<{ ok: boolean; error?: string }> {
     try {
-      const response = await fetch(`${this.baseUrl}/api/tags`);
-      if (!response.ok) {
-        return { ok: false, error: "Ollama not responding" };
-      }
-
-      const data = (await response.json()) as { models: { name: string }[] };
-      const modelExists = data.models.some(
-        (m) => m.name === this.model || m.name.startsWith(this.model.split(":")[0])
-      );
-
-      if (!modelExists) {
-        return {
-          ok: false,
-          error: `Model '${this.model}' not found. Run: ollama pull ${this.model}`,
-        };
-      }
-
-      return { ok: true };
+      const models = await this.listModels();
+      const found = models.some((m) => m.name === this.model || m.name === `${this.model}:latest`);
+      return found
+        ? { ok: true }
+        : { ok: false, error: `Model '${this.model}' isn't downloaded` };
     } catch (error) {
-      return {
-        ok: false,
-        error: "Ollama not running. Start with: ollama serve",
-      };
+      return { ok: false, error: (error as Error).message };
     }
   }
 }
-

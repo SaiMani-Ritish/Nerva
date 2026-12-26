@@ -2,1071 +2,1176 @@
  * Nerva Shell - Interactive TUI Application
  */
 
-import * as readline from "readline";
+import { spawn } from "child_process";
 import { promises as fs } from "fs";
 import * as path from "path";
-import type { Kernel } from "../../core/kernel/kernel.js";
-import type { Context } from "../../core/kernel/types.js";
-import { Renderer } from "./renderer.js";
-import { fg, colorize, style } from "./ansi.js";
-import { getBannerLines, getExitBannerString } from "./banner.js";
 import type {
+  Kernel,
+  KernelEvent,
+  PlanEventData,
+  StepEventData,
+} from "../../core/kernel/kernel.js";
+import type { ApprovalDecision, ApprovalRequest } from "../../core/kernel/approvals.js";
+import { WORKFLOWS } from "../../core/kernel/workflows.js";
+import { nervaHome } from "../../core/config/settings.js";
+import { isEmbeddingModel } from "../../core/models/ollama-session.js";
+import {
+  OLLAMA_DOWNLOAD_URL,
+  RECOMMENDED_MODELS,
+  type OllamaStatus,
+} from "../../core/models/ollama-manager.js";
+import { colorize, fg } from "./ansi.js";
+import { getBannerLines, getExitBannerString } from "./banner.js";
+import { KeyReader, type Key } from "./keys.js";
+import { formatDuration, Renderer, selectableItems } from "./renderer.js";
+import { sanitize } from "./text.js";
+import type {
+  Block,
+  Menu,
+  MenuItem,
   ShellConfig,
-  ShellState,
-  ThreadInfo,
-  CommandPaletteItem,
-  OutputChunk,
-  ShellModelInfo,
+  ShellConnection,
+  ShellInput,
+  ShellOutput,
+  Thread,
+  View,
 } from "./types.js";
 
-type ResolvedShellConfig = Omit<Required<ShellConfig>, "listModels" | "onModelSelect"> &
-  Pick<ShellConfig, "listModels" | "onModelSelect">;
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const MAX_BLOCKS = 500;
+const APPROVAL_DELAY_MS = 400;
+
+interface SlashCommand {
+  name: string;
+  args?: string;
+  description: string;
+  run: (args: string) => void | Promise<void>;
+}
+
+/** Work in progress that ctrl+c can cancel */
+interface Job {
+  label: string;
+  startedAt: number;
+  abort: AbortController;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1e6)} MB`;
+}
 
 /**
  * Main Nerva Shell class
  */
 export class NervaShell {
-  private renderer: Renderer;
-  private state: ShellState;
-  private inputBuffer: string = "";
-  private cursorPos: number = 0;
+  private readonly input: ShellInput;
+  private readonly output: ShellOutput;
+  private readonly renderer: Renderer;
+  private readonly keys = new KeyReader();
+  private readonly connection?: ShellConnection;
+  private readonly commands: SlashCommand[];
+  private readonly historyPath: string;
+  private readonly historySize: number;
+  private readonly scratchpadPath: string;
+
+  private threads: Thread[] = [];
+  private thread: Thread;
+  private text = "";
+  private cursor = 0;
+  private scroll = 0;
+  private suggestionIndex = 0;
+  private menu?: Menu;
+  private panel: "help" | "scratchpad" | null = null;
+  private approval?: {
+    request: ApprovalRequest;
+    shownAt: number;
+    resolve: (decision: ApprovalDecision) => void;
+  };
+  private job?: Job;
+  private warming?: AbortController;
+
   private history: string[] = [];
-  private historyIndex: number = -1;
-  private commandPaletteIndex: number = 0;
-  private commandPaletteFilter: string = "";
-  private threadSelectorIndex: number = 0;
-  private modelSelectorIndex: number = 0;
-  private modelSelectorModels: ShellModelInfo[] = [];
-  private scratchpadContent: string[] = [""];
-  private scratchpadCursor: { row: number; col: number } = { row: 0, col: 0 };
-  private config: ResolvedShellConfig;
-  private isRunning: boolean = false;
+  private historyIndex = -1;
+  private lastInputAt = 0;
+  private deliberate = false;
+  private draft = "";
+  private scratchpad: string[] = [""];
+  private scratchCursor = { row: 0, col: 0 };
+  private scratchChanged = false;
+
+  private timer?: ReturnType<typeof setInterval>;
+  private pendingDraw?: ReturnType<typeof setTimeout>;
+  private running = false;
+  private onStopped?: () => void;
+  private restoreConsole?: () => void;
 
   constructor(
     private kernel: Kernel,
-    config: ShellConfig = {}
+    private config: ShellConfig = {}
   ) {
-    this.config = {
-      prompt: config.prompt ?? "› ",
-      historySize: config.historySize ?? 100,
-      scratchpadPath: config.scratchpadPath ?? "./scratch/scratchpad.md",
-      theme: config.theme ?? {
-        primary: fg.cyan,
-        secondary: fg.blue,
-        success: fg.green,
-        error: fg.red,
-        warning: fg.yellow,
-        muted: fg.brightBlack,
-      },
-      modelName: config.modelName ?? "local-model",
-      listModels: config.listModels,
-      onModelSelect: config.onModelSelect,
-    };
+    this.input = config.input ?? process.stdin;
+    this.output = config.output ?? process.stdout;
+    this.renderer = new Renderer(this.output);
+    this.connection = config.connection;
+    this.historyPath = config.historyPath ?? path.join(nervaHome(), "history");
+    this.historySize = config.historySize ?? 200;
+    this.scratchpadPath = config.scratchpadPath ?? "./scratch/scratchpad.md";
+    this.commands = this.buildCommands();
+    this.thread = this.createThread("Main");
 
-    this.renderer = new Renderer({ showStatusBar: true });
-
-    this.state = {
-      currentThreadId: this.generateThreadId(),
-      threads: new Map(),
-      mode: "input",
-      isProcessing: false,
-    };
-
-    // Create initial thread
-    this.createThread(this.state.currentThreadId, "Main");
+    this.kernel.setApprovalHandler((request) => this.askApproval(request));
   }
 
+  // ── Lifecycle ────────────────────────────────────────────────────────────
+
   /**
-   * Start the shell
+   * Start the shell. Resolves when the user exits.
    */
   async start(): Promise<void> {
-    this.isRunning = true;
-
-    // Setup terminal
-    this.setupTerminal();
-
-    // Load history and scratchpad
+    this.running = true;
     await this.loadHistory();
     await this.loadScratchpad();
 
-    // Initial render
-    this.render();
-
-    // ASCII Art Banner & Welcome message
-    const bannerLines = getBannerLines();
-    for (const line of bannerLines) {
-      this.addOutput({
-        type: "info",
-        content: line,
-        timestamp: Date.now(),
-      });
-    }
-    this.addOutput({ type: "text", content: "", timestamp: Date.now() });
-
-    this.addOutput({
-      type: "info",
-      content: colorize("Welcome to Nerva Shell", fg.cyan, undefined, [style.bold]),
-      timestamp: Date.now(),
-    });
-    this.addOutput({
-      type: "text",
-      content: colorize("Type your request or press ? for help", fg.brightBlack),
-      timestamp: Date.now(),
-    });
-    this.addOutput({ type: "text", content: "", timestamp: Date.now() });
-
-    this.render();
-
-    // Wait for exit
-    return new Promise((resolve) => {
-      const checkRunning = setInterval(() => {
-        if (!this.isRunning) {
-          clearInterval(checkRunning);
-          resolve();
-        }
-      }, 100);
-    });
+    const stopped = new Promise<void>((resolve) => (this.onStopped = resolve));
+    this.setupTerminal();
+    this.showWelcome();
+    this.draw();
+    if (this.connection) void this.guard(this.checkConnection());
+    await stopped;
   }
 
   /**
    * Stop the shell
    */
   async stop(): Promise<void> {
-    this.isRunning = false;
+    if (!this.running) return;
+    this.running = false;
+    this.approval?.resolve("deny");
+    this.job?.abort.abort();
+    this.warming?.abort();
+    clearInterval(this.timer);
+    clearTimeout(this.pendingDraw);
 
-    // Save history and scratchpad
     await this.saveHistory();
     await this.saveScratchpad();
-
-    // Cleanup terminal
     this.cleanupTerminal();
+    this.output.write(`\n${getExitBannerString()}\n${dim("  session closed")}\n\n`);
+    this.onStopped?.();
   }
 
-  /**
-   * Setup terminal for raw mode input
-   */
+  private readonly onData = (chunk: string | Buffer): void => {
+    const keys = this.keys.read(chunk.toString());
+    // One key after a pause is a decision. Anything else is someone typing
+    this.deliberate = keys.length === 1 && Date.now() - this.lastInputAt >= APPROVAL_DELAY_MS;
+    this.lastInputAt = Date.now();
+    for (const key of keys) {
+      if (!this.running) return;
+      this.handleKey(key);
+    }
+    this.draw();
+  };
+
+  private readonly onResize = (): void => {
+    this.renderer.invalidate();
+    this.draw();
+  };
+
+  /** Last resort, so a crash can't leave the terminal in raw mode */
+  private readonly onExit = (): void => this.cleanupTerminal();
+
   private setupTerminal(): void {
-    // Enable raw mode for key capture
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(true);
+    if (this.input.isTTY) this.input.setRawMode?.(true);
+    this.input.setEncoding?.("utf8");
+    this.input.resume?.();
+    this.input.on("data", this.onData);
+    this.output.on("resize", this.onResize);
+    this.renderer.open();
+
+    if (this.output === (process.stdout as ShellOutput)) {
+      process.once("exit", this.onExit);
+      // Anything printed directly would land on top of the interface
+      const saved = { log: console.log, warn: console.warn, error: console.error };
+      const capture = (...args: unknown[]) => {
+        this.add({ kind: "note", text: sanitize(args.map(String).join(" ")) });
+        this.draw();
+      };
+      Object.assign(console, { log: capture, warn: capture, error: capture });
+      this.restoreConsole = () => Object.assign(console, saved);
     }
-    process.stdin.resume();
-    process.stdin.setEncoding("utf8");
-
-    // Handle input
-    process.stdin.on("data", (key: string) => {
-      this.handleKeypress(key);
-    });
-
-    // Handle resize
-    process.stdout.on("resize", () => {
-      this.renderer.updateDimensions();
-      this.render();
-    });
-
-    // Handle exit signals
-    process.on("SIGINT", () => {
-      this.stop().then(() => process.exit(0));
-    });
   }
 
-  /**
-   * Cleanup terminal
-   */
   private cleanupTerminal(): void {
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(false);
-    }
-    this.renderer.clear();
-    this.renderer.showCursor();
-    console.log("\n" + getExitBannerString());
-    console.log(colorize("Thank you for using Nerva. Goodbye!\n", fg.cyan, undefined, [style.bold]));
+    this.input.off("data", this.onData);
+    this.output.off("resize", this.onResize);
+    process.off("exit", this.onExit);
+    if (this.input.isTTY) this.input.setRawMode?.(false);
+    this.input.pause?.();
+    this.renderer.close();
+    this.restoreConsole?.();
   }
 
-  /**
-   * Handle keypress
-   */
-  private handleKeypress(key: string): void {
-    // Check for control sequences
-    const keyCode = key.charCodeAt(0);
+  // ── Drawing ──────────────────────────────────────────────────────────────
 
-    // Ctrl+C - Exit or cancel
-    if (key === "\x03") {
-      if (this.state.isProcessing) {
-        // Cancel current operation
-        this.state.isProcessing = false;
-        this.addOutput({ type: "info", content: "Cancelled", timestamp: Date.now() });
-      } else if (this.state.mode !== "input") {
-        this.state.mode = "input";
-      } else {
-        this.stop();
-        return;
-      }
-      this.render();
-      return;
-    }
-
-    // Route based on mode
-    switch (this.state.mode) {
-      case "input":
-        this.handleInputKeypress(key, keyCode);
-        break;
-      case "command-palette":
-        this.handleCommandPaletteKeypress(key, keyCode);
-        break;
-      case "thread-selector":
-        this.handleThreadSelectorKeypress(key, keyCode);
-        break;
-      case "model-selector":
-        this.handleModelSelectorKeypress(key);
-        break;
-      case "scratchpad":
-        this.handleScratchpadKeypress(key, keyCode);
-        break;
-      case "help":
-        this.state.mode = "input";
-        this.render();
-        break;
-    }
+  /** Text currently on screen */
+  get screen(): string[] {
+    return this.renderer.screen;
   }
 
-  /**
-   * Handle input mode keypress
-   */
-  private handleInputKeypress(key: string, keyCode: number): void {
-    // Ctrl+K - Command palette
-    if (key === "\x0b") {
-      this.state.mode = "command-palette";
-      this.commandPaletteIndex = 0;
-      this.commandPaletteFilter = "";
-      this.render();
-      this.renderer.renderCommandPalette(
-        this.getCommandPaletteItems(),
-        this.commandPaletteIndex,
-        this.commandPaletteFilter
-      );
-      return;
-    }
-
-    // Ctrl+T - Thread selector
-    if (key === "\x14") {
-      this.state.mode = "thread-selector";
-      this.threadSelectorIndex = 0;
-      this.render();
-      this.renderer.renderThreadSelector(
-        this.getThreadList(),
-        this.threadSelectorIndex,
-        this.state.currentThreadId
-      );
-      return;
-    }
-
-    // Ctrl+P - Scratchpad
-    if (key === "\x10") {
-      this.state.mode = "scratchpad";
-      this.render();
-      this.renderer.renderScratchpad(
-        this.scratchpadContent,
-        this.scratchpadCursor.row,
-        this.scratchpadCursor.col
-      );
-      return;
-    }
-
-    // Ctrl+L - Clear screen
-    if (key === "\x0c") {
-      this.renderer.clearOutput();
-      this.render();
-      return;
-    }
-
-    // ? - Help (only if input is empty)
-    if (key === "?" && this.inputBuffer === "") {
-      this.state.mode = "help";
-      this.render();
-      this.renderer.renderHelp();
-      return;
-    }
-
-    // Enter - Submit
-    if (key === "\r" || key === "\n") {
-      if (this.inputBuffer.trim()) {
-        this.submitInput();
-      }
-      return;
-    }
-
-    // Backspace
-    if (key === "\x7f" || key === "\b") {
-      if (this.cursorPos > 0) {
-        this.inputBuffer =
-          this.inputBuffer.slice(0, this.cursorPos - 1) +
-          this.inputBuffer.slice(this.cursorPos);
-        this.cursorPos--;
-        this.render();
-      }
-      return;
-    }
-
-    // Arrow keys (escape sequences)
-    if (key === "\x1b[A") {
-      // Up arrow - history
-      this.navigateHistory(-1);
-      return;
-    }
-    if (key === "\x1b[B") {
-      // Down arrow - history
-      this.navigateHistory(1);
-      return;
-    }
-    if (key === "\x1b[C") {
-      // Right arrow
-      if (this.cursorPos < this.inputBuffer.length) {
-        this.cursorPos++;
-        this.render();
-      }
-      return;
-    }
-    if (key === "\x1b[D") {
-      // Left arrow
-      if (this.cursorPos > 0) {
-        this.cursorPos--;
-        this.render();
-      }
-      return;
-    }
-
-    // Home/End
-    if (key === "\x1b[H" || key === "\x01") {
-      // Home or Ctrl+A
-      this.cursorPos = 0;
-      this.render();
-      return;
-    }
-    if (key === "\x1b[F" || key === "\x05") {
-      // End or Ctrl+E
-      this.cursorPos = this.inputBuffer.length;
-      this.render();
-      return;
-    }
-
-    // Escape - clear input
-    if (key === "\x1b" && this.inputBuffer) {
-      this.inputBuffer = "";
-      this.cursorPos = 0;
-      this.render();
-      return;
-    }
-
-    // Regular character input
-    if (keyCode >= 32 && keyCode < 127) {
-      this.inputBuffer =
-        this.inputBuffer.slice(0, this.cursorPos) +
-        key +
-        this.inputBuffer.slice(this.cursorPos);
-      this.cursorPos++;
-      this.render();
-    }
+  private draw(): void {
+    if (!this.running) return;
+    clearTimeout(this.pendingDraw);
+    this.pendingDraw = undefined;
+    this.renderer.draw(this.buildView());
   }
 
-  /**
-   * Handle command palette keypress
-   */
-  private handleCommandPaletteKeypress(key: string, keyCode: number): void {
-    const items = this.getCommandPaletteItems().filter((item) =>
-      item.label.toLowerCase().includes(this.commandPaletteFilter.toLowerCase())
-    );
-
-    // Escape - close
-    if (key === "\x1b") {
-      this.state.mode = "input";
-      this.render();
-      return;
-    }
-
-    // Enter - select
-    if (key === "\r" || key === "\n") {
-      const item = items[this.commandPaletteIndex];
-      if (item) {
-        this.state.mode = "input";
-        const result = item.action();
-        // Async actions manage their own mode transitions and rendering
-        if (result instanceof Promise) {
-          result.catch((error) => {
-            this.addOutput({
-              type: "error",
-              content: `Error: ${(error as Error).message}`,
-              timestamp: Date.now(),
-            });
-            this.state.mode = "input";
-            this.render();
-          });
-          return;
-        }
-        this.render();
-      }
-      return;
-    }
-
-    // Up arrow
-    if (key === "\x1b[A") {
-      this.commandPaletteIndex = Math.max(0, this.commandPaletteIndex - 1);
-      this.render();
-      this.renderer.renderCommandPalette(items, this.commandPaletteIndex, this.commandPaletteFilter);
-      return;
-    }
-
-    // Down arrow
-    if (key === "\x1b[B") {
-      this.commandPaletteIndex = Math.min(items.length - 1, this.commandPaletteIndex + 1);
-      this.render();
-      this.renderer.renderCommandPalette(items, this.commandPaletteIndex, this.commandPaletteFilter);
-      return;
-    }
-
-    // Backspace
-    if (key === "\x7f" || key === "\b") {
-      this.commandPaletteFilter = this.commandPaletteFilter.slice(0, -1);
-      this.commandPaletteIndex = 0;
-      this.render();
-      this.renderer.renderCommandPalette(items, this.commandPaletteIndex, this.commandPaletteFilter);
-      return;
-    }
-
-    // Regular character - filter
-    if (keyCode >= 32 && keyCode < 127) {
-      this.commandPaletteFilter += key;
-      this.commandPaletteIndex = 0;
-      this.render();
-      this.renderer.renderCommandPalette(
-        this.getCommandPaletteItems().filter((item) =>
-          item.label.toLowerCase().includes(this.commandPaletteFilter.toLowerCase())
-        ),
-        this.commandPaletteIndex,
-        this.commandPaletteFilter
-      );
-    }
+  /** Redraw soon. Groups the many small updates of a streaming answer */
+  private drawSoon(): void {
+    this.pendingDraw ??= setTimeout(() => this.draw(), 40);
   }
 
-  /**
-   * Handle thread selector keypress
-   */
-  private handleThreadSelectorKeypress(key: string, _keyCode: number): void {
-    const threads = this.getThreadList();
-    const maxIndex = threads.length; // +1 for "New Thread"
+  private buildView(): View {
+    const suggestions = this.suggestions();
+    this.suggestionIndex = Math.min(this.suggestionIndex, Math.max(0, suggestions.length - 1));
 
-    // Escape - close
-    if (key === "\x1b") {
-      this.state.mode = "input";
-      this.render();
-      return;
+    let activity: string | undefined;
+    if (this.job && !this.approval) {
+      const elapsed = Date.now() - this.job.startedAt;
+      const frame = SPINNER[Math.floor(elapsed / 100) % SPINNER.length];
+      const seconds = `${Math.floor(elapsed / 1000)}s`;
+      activity = `${bright(frame)} ${this.job.label} ${dim(`${seconds} · ctrl+c to cancel`)}`;
     }
 
-    // Enter - select
-    if (key === "\r" || key === "\n") {
-      if (this.threadSelectorIndex < threads.length) {
-        this.state.currentThreadId = threads[this.threadSelectorIndex].id;
-      } else {
-        // Create new thread
-        const newId = this.generateThreadId();
-        this.createThread(newId, `Thread ${this.state.threads.size + 1}`);
-        this.state.currentThreadId = newId;
-      }
-      this.state.mode = "input";
-      this.render();
-      return;
-    }
-
-    // Up arrow
-    if (key === "\x1b[A") {
-      this.threadSelectorIndex = Math.max(0, this.threadSelectorIndex - 1);
-      this.render();
-      this.renderer.renderThreadSelector(threads, this.threadSelectorIndex, this.state.currentThreadId);
-      return;
-    }
-
-    // Down arrow
-    if (key === "\x1b[B") {
-      this.threadSelectorIndex = Math.min(maxIndex, this.threadSelectorIndex + 1);
-      this.render();
-      this.renderer.renderThreadSelector(threads, this.threadSelectorIndex, this.state.currentThreadId);
-      return;
-    }
-  }
-
-  /**
-   * Handle model selector keypress
-   */
-  private handleModelSelectorKeypress(key: string): void {
-    const models = this.modelSelectorModels;
-
-    // Escape - close
-    if (key === "\x1b") {
-      this.state.mode = "input";
-      this.render();
-      return;
-    }
-
-    // Enter - select model
-    if (key === "\r" || key === "\n") {
-      const selected = models[this.modelSelectorIndex];
-      if (!selected) {
-        this.state.mode = "input";
-        this.render();
-        return;
-      }
-      void this.applySelectedModel(selected.name);
-      return;
-    }
-
-    // Up arrow
-    if (key === "\x1b[A") {
-      this.modelSelectorIndex = Math.max(0, this.modelSelectorIndex - 1);
-      this.render();
-      this.renderer.renderModelSelector(
-        models,
-        this.modelSelectorIndex,
-        this.config.modelName
-      );
-      return;
-    }
-
-    // Down arrow
-    if (key === "\x1b[B") {
-      this.modelSelectorIndex = Math.min(models.length - 1, this.modelSelectorIndex + 1);
-      this.render();
-      this.renderer.renderModelSelector(
-        models,
-        this.modelSelectorIndex,
-        this.config.modelName
-      );
-      return;
-    }
-  }
-
-  /**
-   * Open the model selector overlay (Ctrl+K -> "Select Model")
-   */
-  private async openModelSelector(): Promise<void> {
-    if (!this.config.listModels || !this.config.onModelSelect) {
-      this.addOutput({
-        type: "info",
-        content: "Model selection is not available (no Ollama adapter configured).",
-        timestamp: Date.now(),
-      });
-      this.render();
-      return;
-    }
-
-    // Show loading state while fetching models
-    this.state.mode = "model-selector";
-    this.modelSelectorModels = [];
-    this.modelSelectorIndex = 0;
-    this.render();
-    this.renderer.renderModelSelector([], 0, this.config.modelName, true);
-
-    try {
-      this.modelSelectorModels = await this.config.listModels();
-    } catch (error) {
-      this.state.mode = "input";
-      this.addOutput({
-        type: "error",
-        content: `Could not list models: ${(error as Error).message.split("\n")[0]}`,
-        timestamp: Date.now(),
-      });
-      this.render();
-      return;
-    }
-
-    if (this.modelSelectorModels.length === 0) {
-      this.state.mode = "input";
-      this.addOutput({
-        type: "info",
-        content:
-          "No Ollama models installed. Run: ollama pull gemma4",
-        timestamp: Date.now(),
-      });
-      this.render();
-      return;
-    }
-
-    // Start on the currently active model
-    const currentIndex = this.modelSelectorModels.findIndex(
-      (m) => m.name === this.config.modelName
-    );
-    this.modelSelectorIndex = currentIndex >= 0 ? currentIndex : 0;
-
-    this.render();
-    this.renderer.renderModelSelector(
-      this.modelSelectorModels,
-      this.modelSelectorIndex,
-      this.config.modelName
-    );
-  }
-
-  /**
-   * Switch the active model via the configured callback
-   */
-  private async applySelectedModel(modelName: string): Promise<void> {
-    if (modelName === this.config.modelName) {
-      this.state.mode = "input";
-      this.render();
-      return;
-    }
-
-    try {
-      await this.config.onModelSelect!(modelName);
-      this.config.modelName = modelName;
-      this.addOutput({
-        type: "success",
-        content: `Switched to model: ${modelName}`,
-        timestamp: Date.now(),
-      });
-    } catch (error) {
-      this.addOutput({
-        type: "error",
-        content: `Failed to switch model: ${(error as Error).message}`,
-        timestamp: Date.now(),
-      });
-    } finally {
-      this.state.mode = "input";
-      this.render();
-    }
-  }
-
-  /**
-   * Handle scratchpad keypress
-   */
-  private handleScratchpadKeypress(key: string, keyCode: number): void {
-    // Ctrl+P or Escape - close
-    if (key === "\x10" || key === "\x1b") {
-      this.state.mode = "input";
-      this.render();
-      return;
-    }
-
-    // Enter - new line
-    if (key === "\r" || key === "\n") {
-      const currentLine = this.scratchpadContent[this.scratchpadCursor.row];
-      const before = currentLine.slice(0, this.scratchpadCursor.col);
-      const after = currentLine.slice(this.scratchpadCursor.col);
-      this.scratchpadContent[this.scratchpadCursor.row] = before;
-      this.scratchpadContent.splice(this.scratchpadCursor.row + 1, 0, after);
-      this.scratchpadCursor.row++;
-      this.scratchpadCursor.col = 0;
-      this.renderer.renderScratchpad(
-        this.scratchpadContent,
-        this.scratchpadCursor.row,
-        this.scratchpadCursor.col
-      );
-      return;
-    }
-
-    // Backspace
-    if (key === "\x7f" || key === "\b") {
-      if (this.scratchpadCursor.col > 0) {
-        const line = this.scratchpadContent[this.scratchpadCursor.row];
-        this.scratchpadContent[this.scratchpadCursor.row] =
-          line.slice(0, this.scratchpadCursor.col - 1) + line.slice(this.scratchpadCursor.col);
-        this.scratchpadCursor.col--;
-      } else if (this.scratchpadCursor.row > 0) {
-        const prevLine = this.scratchpadContent[this.scratchpadCursor.row - 1];
-        const currentLine = this.scratchpadContent[this.scratchpadCursor.row];
-        this.scratchpadContent[this.scratchpadCursor.row - 1] = prevLine + currentLine;
-        this.scratchpadContent.splice(this.scratchpadCursor.row, 1);
-        this.scratchpadCursor.row--;
-        this.scratchpadCursor.col = prevLine.length;
-      }
-      this.renderer.renderScratchpad(
-        this.scratchpadContent,
-        this.scratchpadCursor.row,
-        this.scratchpadCursor.col
-      );
-      return;
-    }
-
-    // Arrow keys
-    if (key === "\x1b[A" && this.scratchpadCursor.row > 0) {
-      this.scratchpadCursor.row--;
-      this.scratchpadCursor.col = Math.min(
-        this.scratchpadCursor.col,
-        this.scratchpadContent[this.scratchpadCursor.row].length
-      );
-    } else if (key === "\x1b[B" && this.scratchpadCursor.row < this.scratchpadContent.length - 1) {
-      this.scratchpadCursor.row++;
-      this.scratchpadCursor.col = Math.min(
-        this.scratchpadCursor.col,
-        this.scratchpadContent[this.scratchpadCursor.row].length
-      );
-    } else if (key === "\x1b[C") {
-      const lineLen = this.scratchpadContent[this.scratchpadCursor.row].length;
-      if (this.scratchpadCursor.col < lineLen) {
-        this.scratchpadCursor.col++;
-      }
-    } else if (key === "\x1b[D") {
-      if (this.scratchpadCursor.col > 0) {
-        this.scratchpadCursor.col--;
-      }
-    }
-
-    // Regular character
-    if (keyCode >= 32 && keyCode < 127) {
-      const line = this.scratchpadContent[this.scratchpadCursor.row];
-      this.scratchpadContent[this.scratchpadCursor.row] =
-        line.slice(0, this.scratchpadCursor.col) + key + line.slice(this.scratchpadCursor.col);
-      this.scratchpadCursor.col++;
-    }
-
-    this.renderer.renderScratchpad(
-      this.scratchpadContent,
-      this.scratchpadCursor.row,
-      this.scratchpadCursor.col
-    );
-  }
-
-  /**
-   * Submit input to kernel
-   */
-  private async submitInput(): Promise<void> {
-    const input = this.inputBuffer.trim();
-    if (!input) return;
-
-    // Add to history
-    this.history.push(input);
-    if (this.history.length > this.config.historySize) {
-      this.history.shift();
-    }
-    this.historyIndex = -1;
-
-    // Clear input
-    this.inputBuffer = "";
-    this.cursorPos = 0;
-
-    // Show user message
-    this.addOutput({
-      type: "text",
-      content: colorize(`You: ${input}`, fg.brightWhite),
-      timestamp: Date.now(),
-    });
-    this.render();
-
-    // Process with kernel
-    this.state.isProcessing = true;
-    this.render();
-
-    try {
-      const context = this.buildContext();
-      const response = await this.kernel.process(input, context);
-
-      // Update thread message count
-      const thread = this.state.threads.get(this.state.currentThreadId);
-      if (thread) {
-        thread.messageCount += 2;
-        thread.lastActivityAt = Date.now();
-      }
-
-      // Show response - split into multiple lines for long responses
-      const outputType = response.type === "error" ? "error" : "success";
-      const color = outputType === "error" ? fg.red : fg.green;
-      
-      // Split response into lines (handle newlines and wrap long lines)
-      const responseLines = this.wrapText(response.content, this.getTerminalWidth() - 10);
-      
-      // First line with "Nerva:" prefix
-      if (responseLines.length > 0) {
-        this.addOutput({
-          type: outputType,
-          content: colorize(`Nerva: ${responseLines[0]}`, color),
-          timestamp: Date.now(),
-        });
-        
-        // Remaining lines with indentation
-        for (let i = 1; i < responseLines.length; i++) {
-          this.addOutput({
-            type: outputType,
-            content: colorize(`       ${responseLines[i]}`, color),
-            timestamp: Date.now(),
-          });
-        }
-      }
-
-      // Show timing
-      this.addOutput({
-        type: "info",
-        content: colorize(`(${response.metadata.duration_ms}ms)`, fg.brightBlack),
-        timestamp: Date.now(),
-      });
-    } catch (error) {
-      this.addOutput({
-        type: "error",
-        content: colorize(`Error: ${(error as Error).message}`, fg.red),
-        timestamp: Date.now(),
-      });
-    } finally {
-      this.state.isProcessing = false;
-      this.addOutput({ type: "text", content: "", timestamp: Date.now() });
-      this.render();
-    }
-  }
-
-  /**
-   * Navigate command history
-   */
-  private navigateHistory(direction: number): void {
-    if (this.history.length === 0) return;
-
-    if (direction < 0) {
-      // Up - older
-      if (this.historyIndex < 0) {
-        this.historyIndex = this.history.length - 1;
-      } else if (this.historyIndex > 0) {
-        this.historyIndex--;
-      }
-    } else {
-      // Down - newer
-      if (this.historyIndex >= 0) {
-        this.historyIndex++;
-        if (this.historyIndex >= this.history.length) {
-          this.historyIndex = -1;
-          this.inputBuffer = "";
-          this.cursorPos = 0;
-          this.render();
-          return;
-        }
-      }
-    }
-
-    if (this.historyIndex >= 0 && this.historyIndex < this.history.length) {
-      this.inputBuffer = this.history[this.historyIndex];
-      this.cursorPos = this.inputBuffer.length;
-    }
-
-    this.render();
-  }
-
-  /**
-   * Build context for kernel
-   */
-  private buildContext(): Context {
+    const count = this.thread.messageCount;
     return {
-      threadId: this.state.currentThreadId,
-      userId: "shell-user",
-      history: [],
-      metadata: {
-        shell: true,
-        timestamp: Date.now(),
+      blocks: this.thread.blocks,
+      scroll: this.scroll,
+      input: this.text,
+      cursor: this.cursor,
+      suggestions: suggestions.map((c) => ({
+        name: `/${c.name}${c.args ? ` ${c.args}` : ""}`,
+        description: c.description,
+      })),
+      suggestionIndex: this.suggestionIndex,
+      activity,
+      approval: this.approval && {
+        title: sanitize(this.approval.request.title),
+        details: this.approval.request.details.map(sanitize),
+        scope: this.approval.request.scope,
       },
+      menu: this.menu,
+      panel: this.buildPanel(),
+      statusLeft: dim(
+        `${this.thread.name}${count > 0 ? ` · ${count} ${count === 1 ? "message" : "messages"}` : ""}`
+      ),
+      statusRight: this.connectionLabel(),
     };
   }
 
-  /**
-   * Add output to renderer
-   */
-  private addOutput(chunk: OutputChunk): void {
-    this.renderer.addOutput(chunk);
+  private connectionLabel(): string {
+    if (!this.connection) return "";
+    const { model, ready } = this.connection;
+    if (!ready) return `${colorize("○", fg.yellow)} ${dim("no model · /connect")}`;
+    if (this.warming) return `${colorize("◌", fg.yellow)} ${dim(`loading ${model}`)}`;
+    return `${colorize("●", fg.green)} ${dim(model)}`;
   }
 
-  /**
-   * Get terminal width
-   */
-  private getTerminalWidth(): number {
-    return process.stdout.columns || 80;
-  }
-
-  /**
-   * Wrap text to fit within a given width
-   */
-  private wrapText(text: string, maxWidth: number): string[] {
-    const lines: string[] = [];
-    
-    // First split by actual newlines
-    const paragraphs = text.split(/\n/);
-    
-    for (const paragraph of paragraphs) {
-      if (paragraph.length === 0) {
-        lines.push("");
-        continue;
-      }
-      
-      // Wrap long lines
-      let remaining = paragraph;
-      while (remaining.length > maxWidth) {
-        // Find the last space before maxWidth
-        let breakPoint = remaining.lastIndexOf(" ", maxWidth);
-        if (breakPoint === -1 || breakPoint < maxWidth / 2) {
-          // No good break point, force break
-          breakPoint = maxWidth;
-        }
-        lines.push(remaining.substring(0, breakPoint).trim());
-        remaining = remaining.substring(breakPoint).trim();
-      }
-      if (remaining.length > 0) {
-        lines.push(remaining);
-      }
+  private buildPanel(): View["panel"] {
+    if (this.panel === "help") return { title: "Help", lines: this.helpLines() };
+    if (this.panel === "scratchpad") {
+      const room = Math.max(1, this.renderer.height - 9);
+      const first = Math.max(0, this.scratchCursor.row - room + 1);
+      const lines = this.scratchpad.slice(first, first + room);
+      while (lines.length < room) lines.push("");
+      return {
+        title: "Scratchpad · esc to close",
+        lines,
+        cursor: { row: this.scratchCursor.row - first, col: this.scratchCursor.col },
+      };
     }
-    
-    return lines.length > 0 ? lines : [""];
+    return undefined;
   }
 
-  /**
-   * Render the shell
-   */
-  private render(): void {
-    this.renderer.render(
-      this.state,
-      this.inputBuffer,
-      this.cursorPos,
-      this.config.modelName
-    );
-  }
-
-  /**
-   * Get command palette items
-   */
-  private getCommandPaletteItems(): CommandPaletteItem[] {
+  private helpLines(): string[] {
+    const row = (key: string, text: string) => `${bright(key.padEnd(12))}${dim(text)}`;
     return [
-      {
-        id: "new-thread",
-        label: "New Thread",
-        shortcut: "Ctrl+Shift+T",
-        action: () => {
-          const id = this.generateThreadId();
-          this.createThread(id, `Thread ${this.state.threads.size + 1}`);
-          this.state.currentThreadId = id;
-        },
-        category: "Threads",
-      },
-      {
-        id: "clear-screen",
-        label: "Clear Screen",
-        shortcut: "Ctrl+L",
-        action: () => this.renderer.clearOutput(),
-        category: "View",
-      },
-      {
-        id: "clear-history",
-        label: "Clear History",
-        action: () => {
-          this.history = [];
-        },
-        category: "History",
-      },
-      {
-        id: "open-scratchpad",
-        label: "Open Scratchpad",
-        shortcut: "Ctrl+P",
-        action: () => {
-          this.state.mode = "scratchpad";
-        },
-        category: "Tools",
-      },
-      {
-        id: "select-model",
-        label: "Select Model (Ollama)",
-        action: () => {
-          void this.openModelSelector();
-        },
-        category: "Model",
-      },
-      {
-        id: "show-help",
-        label: "Show Help",
-        shortcut: "?",
-        action: () => {
-          this.state.mode = "help";
-        },
-        category: "Help",
-      },
-      {
-        id: "exit",
-        label: "Exit Nerva",
-        shortcut: "Ctrl+C",
-        action: () => this.stop(),
-        category: "System",
-      },
+      "Ask in plain words, or type a command:",
+      "",
+      row("read x", "read, list, search for, fetch, run, git …"),
+      row("!cmd", "run a command"),
+      row("/", "all slash commands"),
+      "",
+      row("ctrl+k", "command menu"),
+      row("ctrl+t", "threads"),
+      row("ctrl+p", "scratchpad"),
+      row("ctrl+l", "clear"),
+      row("pgup pgdn", "scroll"),
+      row("↑ ↓", "input history"),
+      row("ctrl+c", "cancel, or exit"),
+      "",
+      dim("Nerva asks before it changes anything."),
+      dim("Any key closes this."),
     ];
   }
 
-  /**
-   * Get thread list
-   */
-  private getThreadList(): ThreadInfo[] {
-    return Array.from(this.state.threads.values()).sort(
-      (a, b) => b.lastActivityAt - a.lastActivityAt
-    );
-  }
-
-  /**
-   * Create a new thread
-   */
-  private createThread(id: string, name: string): void {
-    this.state.threads.set(id, {
-      id,
-      name,
-      messageCount: 0,
-      createdAt: Date.now(),
-      lastActivityAt: Date.now(),
+  private showWelcome(): void {
+    const example = (text: string, note: string) =>
+      `  ${colorize(text.padEnd(26), fg.white)}${dim(note)}`;
+    this.add({
+      kind: "banner",
+      lines: [
+        "",
+        ...getBannerLines(),
+        "",
+        example("/changes", "what happened here this week"),
+        example("/review", "check your uncommitted work"),
+        example("explain package.json", "or just ask, in plain words"),
+        "",
+        dim("  / commands  ·  ? help  ·  ctrl+c exit"),
+        "",
+      ],
     });
   }
 
-  /**
-   * Generate a unique thread ID
-   */
-  private generateThreadId(): string {
-    return `thread_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  private add<T extends Block>(block: T, thread: Thread = this.thread): T {
+    thread.blocks.push(block);
+    if (thread.blocks.length > MAX_BLOCKS) thread.blocks.shift();
+    return block;
   }
 
-  /**
-   * Load command history from file
-   */
-  private async loadHistory(): Promise<void> {
-    try {
-      const historyPath = path.join(process.cwd(), ".nerva_history");
-      const content = await fs.readFile(historyPath, "utf-8");
-      this.history = content.split("\n").filter((line) => line.trim());
-    } catch {
-      // No history file, that's fine
+  // ── Keys ─────────────────────────────────────────────────────────────────
+
+  private handleKey(key: Key): void {
+    if (key.name === "ctrl+c") return this.interrupt();
+    if (this.approval) return this.handleApprovalKey(key);
+    if (this.menu) return this.handleMenuKey(this.menu, key);
+    if (this.panel === "help") {
+      this.panel = null;
+      return;
+    }
+    if (this.panel === "scratchpad") return this.handleScratchpadKey(key);
+    this.handleInputKey(key);
+  }
+
+  private interrupt(): void {
+    if (this.job) {
+      this.job.abort.abort();
+      this.approval?.resolve("deny");
+    } else if (this.menu || this.panel) {
+      this.menu = undefined;
+      this.panel = null;
+    } else if (this.text) {
+      this.setInput("");
+    } else {
+      void this.stop();
     }
   }
 
-  /**
-   * Save command history to file
-   */
+  private handleApprovalKey(key: Key): void {
+    const { request, resolve, shownAt } = this.approval!;
+    if (key.name === "pageup" || key.name === "pagedown") return this.scrollBy(key.name);
+    if (key.name === "escape") return resolve("deny");
+    // A "y" that is part of a paste or of a sentence being typed is not an answer
+    if (key.pasted || !this.deliberate || Date.now() - shownAt < APPROVAL_DELAY_MS) return;
+    switch (key.name === "text" ? key.text.toLowerCase() : "") {
+      case "y":
+        return resolve("allow");
+      case "a":
+        return resolve("always");
+      case "n":
+        return resolve("deny");
+      case "v":
+        this.add({ kind: "output", text: request.details.map(sanitize).join("\n") });
+        this.scroll = 0;
+    }
+  }
+
+  private handleMenuKey(menu: Menu, key: Key): void {
+    const items = selectableItems(menu);
+    switch (key.name) {
+      case "escape":
+        this.menu = undefined;
+        return;
+      case "up":
+        menu.index = items.length ? (menu.index - 1 + items.length) % items.length : 0;
+        return;
+      case "down":
+        menu.index = items.length ? (menu.index + 1) % items.length : 0;
+        return;
+      case "enter": {
+        const item = items[menu.index];
+        if (!item) return;
+        this.menu = undefined;
+        void this.guard(item.run());
+        return;
+      }
+      case "backspace":
+        if (menu.filter) {
+          menu.filter = menu.filter.slice(0, -1);
+          menu.index = 0;
+        }
+        return;
+      case "text":
+        if (menu.filter !== undefined) {
+          menu.filter += oneLine(key.text);
+          menu.index = 0;
+        }
+    }
+  }
+
+  private handleInputKey(key: Key): void {
+    const suggestions = this.suggestions();
+    switch (key.name) {
+      case "enter":
+        return this.submit(suggestions[this.suggestionIndex]);
+      case "tab":
+        if (suggestions[this.suggestionIndex]) {
+          const { name, args } = suggestions[this.suggestionIndex];
+          this.setInput(`/${name}${args ? " " : ""}`);
+        }
+        return;
+      case "up":
+        if (suggestions.length > 0) {
+          this.suggestionIndex =
+            (this.suggestionIndex - 1 + suggestions.length) % suggestions.length;
+        } else this.navigateHistory(-1);
+        return;
+      case "down":
+        if (suggestions.length > 0) {
+          this.suggestionIndex = (this.suggestionIndex + 1) % suggestions.length;
+        } else this.navigateHistory(1);
+        return;
+      case "pageup":
+      case "pagedown":
+        return this.scrollBy(key.name);
+      case "left":
+        this.cursor -= this.charBefore().length;
+        return;
+      case "right":
+        this.cursor += this.charAfter().length;
+        return;
+      case "home":
+      case "ctrl+a":
+        this.cursor = 0;
+        return;
+      case "end":
+      case "ctrl+e":
+        this.cursor = this.text.length;
+        return;
+      case "backspace": {
+        const size = this.charBefore().length;
+        return this.edit(this.cursor - size, this.cursor, "");
+      }
+      case "delete":
+        return this.edit(this.cursor, this.cursor + this.charAfter().length, "");
+      case "ctrl+u":
+        return this.edit(0, this.cursor, "");
+      case "ctrl+w": {
+        const kept = this.text.slice(0, this.cursor).replace(/\S+\s*$/, "").length;
+        return this.edit(kept, this.cursor, "");
+      }
+      case "escape":
+        return this.setInput("");
+      case "ctrl+d":
+        if (!this.text) void this.stop();
+        return;
+      case "ctrl+k":
+        return this.openCommandMenu();
+      case "ctrl+t":
+        return this.openThreadMenu();
+      case "ctrl+p":
+        this.panel = "scratchpad";
+        return;
+      case "ctrl+l":
+        return this.clear();
+      case "text":
+        if (key.text === "?" && !this.text) {
+          this.panel = "help";
+          return;
+        }
+        this.edit(this.cursor, this.cursor, oneLine(key.text));
+    }
+  }
+
+  private handleScratchpadKey(key: Key): void {
+    const pos = this.scratchCursor;
+    const lines = this.scratchpad;
+    const line = lines[pos.row];
+    switch (key.name) {
+      case "escape":
+      case "ctrl+p":
+        this.panel = null;
+        void this.saveScratchpad();
+        return;
+      case "enter":
+        lines.splice(pos.row, 1, line.slice(0, pos.col), line.slice(pos.col));
+        pos.row++;
+        pos.col = 0;
+        break;
+      case "backspace":
+        if (pos.col > 0) {
+          lines[pos.row] = line.slice(0, pos.col - 1) + line.slice(pos.col);
+          pos.col--;
+        } else if (pos.row > 0) {
+          pos.col = lines[pos.row - 1].length;
+          lines[pos.row - 1] += line;
+          lines.splice(pos.row, 1);
+          pos.row--;
+        }
+        break;
+      case "up":
+      case "down":
+        pos.row = clamp(pos.row + (key.name === "up" ? -1 : 1), 0, lines.length - 1);
+        pos.col = Math.min(pos.col, lines[pos.row].length);
+        return;
+      case "left":
+        pos.col = Math.max(0, pos.col - 1);
+        return;
+      case "right":
+        pos.col = Math.min(line.length, pos.col + 1);
+        return;
+      case "text": {
+        const added = sanitize(key.text).split("\n");
+        const tail = line.slice(pos.col);
+        added[0] = line.slice(0, pos.col) + added[0];
+        pos.col = added[added.length - 1].length;
+        added[added.length - 1] += tail;
+        lines.splice(pos.row, 1, ...added);
+        pos.row += added.length - 1;
+        break;
+      }
+      default:
+        return;
+    }
+    this.scratchChanged = true;
+  }
+
+  // ── Input line ───────────────────────────────────────────────────────────
+
+  private setInput(text: string): void {
+    this.text = text;
+    this.cursor = text.length;
+    this.suggestionIndex = 0;
+  }
+
+  private edit(from: number, to: number, insert: string): void {
+    this.text = this.text.slice(0, from) + insert + this.text.slice(to);
+    this.cursor = from + insert.length;
+    this.suggestionIndex = 0;
+    this.historyIndex = -1;
+  }
+
+  private charBefore(): string {
+    return [...this.text.slice(0, this.cursor)].pop() ?? "";
+  }
+
+  private charAfter(): string {
+    return [...this.text.slice(this.cursor)][0] ?? "";
+  }
+
+  private scrollBy(direction: "pageup" | "pagedown"): void {
+    const page = Math.max(1, this.renderer.height - 8);
+    const change = direction === "pageup" ? page : -page;
+    const most = this.renderer.contentHeight(this.thread.blocks);
+    this.scroll = clamp(this.scroll + change, 0, most);
+  }
+
+  private navigateHistory(direction: number): void {
+    if (this.history.length === 0) return;
+    if (this.historyIndex === -1) {
+      if (direction > 0) return;
+      this.draft = this.text;
+      this.historyIndex = this.history.length;
+    }
+    const next = Math.max(0, this.historyIndex + direction);
+    if (next >= this.history.length) {
+      this.historyIndex = -1;
+      this.setInput(this.draft);
+    } else {
+      this.setInput(this.history[next]);
+      this.historyIndex = next;
+    }
+  }
+
+  private suggestions(): SlashCommand[] {
+    const typed = this.text.match(/^\/(\S*)$/);
+    // While stepping through history, up and down keep moving through it
+    if (!typed || this.historyIndex !== -1) return [];
+    return this.commands.filter((c) => c.name.startsWith(typed[1].toLowerCase()));
+  }
+
+  private submit(suggestion?: SlashCommand): void {
+    let input = this.text.trim();
+    if (!input) return;
+
+    if (suggestion && input !== `/${suggestion.name}`) {
+      if (suggestion.args) return this.setInput(`/${suggestion.name} `);
+      input = `/${suggestion.name}`;
+    }
+
+    const words: Record<string, string> = { help: "/help", exit: "/exit", quit: "/exit", clear: "/clear" };
+    input = words[input.toLowerCase()] ?? input;
+
+    const match = input.match(/^\/(\S+)\s*(.*)$/);
+    const command = match && this.commands.find((c) => c.name === match[1].toLowerCase());
+
+    // Commands that only open menus still work while Nerva is busy
+    if (this.job && !(command && ["exit", "help", "threads"].includes(command.name))) {
+      this.add({ kind: "note", text: "Still working on the last request. Press ctrl+c to cancel it." });
+      this.scroll = 0;
+      return;
+    }
+
+    if (this.history[this.history.length - 1] !== input) {
+      this.history.push(input);
+      if (this.history.length > this.historySize) this.history.shift();
+    }
+    this.historyIndex = -1;
+    this.setInput("");
+    this.scroll = 0;
+
+    if (match && !command) {
+      this.add({ kind: "error", text: `There's no /${match[1]} command. Type / to see them all.` });
+      return;
+    }
+    void this.guard(command ? command.run(match[2].trim()) : this.ask(input));
+  }
+
+  // ── Slash commands ───────────────────────────────────────────────────────
+
+  private buildCommands(): SlashCommand[] {
+    const commands: SlashCommand[] = WORKFLOWS.map((workflow) => ({
+      name: workflow.id,
+      description: workflow.description,
+      run: () => this.ask(`/${workflow.id}`),
+    }));
+
+    if (this.config.connection) {
+      commands.push(
+        {
+          name: "connect",
+          description: "Connect to Ollama, or /connect <address>",
+          run: (url) => this.connect(url),
+        },
+        {
+          name: "models",
+          description: "Switch or download models",
+          run: () => this.openModelMenu(),
+        },
+        {
+          name: "pull",
+          args: "<model>",
+          description: "Download a model by name",
+          run: (name) => this.pull(name),
+        }
+      );
+    }
+
+    commands.push(
+      { name: "tools", description: "What Nerva can use", run: () => this.showTools() },
+      { name: "new", description: "Start a new thread", run: () => this.switchTo(this.createThread()) },
+      { name: "threads", description: "Switch threads", run: () => this.openThreadMenu() },
+      {
+        name: "scratchpad",
+        description: "Open your notes",
+        run: () => {
+          this.panel = "scratchpad";
+        },
+      },
+      { name: "clear", description: "Clear the screen", run: () => this.clear() },
+      {
+        name: "help",
+        description: "Keys and tips",
+        run: () => {
+          this.panel = "help";
+        },
+      },
+      { name: "exit", description: "Close Nerva", run: () => this.stop() }
+    );
+    return commands;
+  }
+
+  private openCommandMenu(): void {
+    this.menu = {
+      title: "Commands",
+      index: 0,
+      filter: "",
+      items: this.commands.map((command) => ({
+        label: `/${command.name}`,
+        meta: command.description,
+        run: () => {
+          if (command.args) return this.setInput(`/${command.name} `);
+          if (this.job && !["exit", "help", "threads"].includes(command.name)) return;
+          return command.run("");
+        },
+      })),
+    };
+  }
+
+  private openThreadMenu(): void {
+    const threads = [...this.threads].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    this.menu = {
+      title: "Threads",
+      index: 0,
+      items: [
+        ...threads.map((thread) => ({
+          label: thread.name,
+          meta: `${thread.messageCount} messages`,
+          current: thread === this.thread,
+          run: () => this.switchTo(thread),
+        })),
+        { label: "+ New thread", run: () => this.switchTo(this.createThread()) },
+      ],
+    };
+  }
+
+  private showTools(): void {
+    const tools = this.config.tools ?? [];
+    const width = Math.max(0, ...tools.map((t) => t.name.length)) + 2;
+    this.add({
+      kind: "output",
+      text: [
+        "",
+        ...tools.map((t) => `${t.name.padEnd(width)}${t.description}`),
+        "",
+        "Turn tools on or off in config/tools.yaml",
+        "",
+      ].join("\n"),
+    });
+  }
+
+  private clear(): void {
+    this.thread.blocks = [];
+    this.scroll = 0;
+  }
+
+  private createThread(name = `Thread ${this.threads.length + 1}`): Thread {
+    const thread: Thread = {
+      id: `thread_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      blocks: [],
+      messageCount: 0,
+      lastActivityAt: Date.now(),
+    };
+    this.threads.push(thread);
+    return thread;
+  }
+
+  private switchTo(thread: Thread): void {
+    this.thread = thread;
+    this.scroll = 0;
+  }
+
+  // ── Requests ─────────────────────────────────────────────────────────────
+
+  /** Run something cancellable, with a spinner while it lasts */
+  private async runJob(label: string, work: (job: Job) => Promise<void>): Promise<void> {
+    const job: Job = { label, startedAt: Date.now(), abort: new AbortController() };
+    this.job = job;
+    this.timer = setInterval(() => this.draw(), 100);
+    this.draw();
+    try {
+      await work(job);
+    } finally {
+      clearInterval(this.timer);
+      this.job = undefined;
+      this.draw();
+    }
+  }
+
+  private async ask(input: string): Promise<void> {
+    const thread = this.thread;
+    this.add({ kind: "user", text: sanitize(input) });
+
+    await this.runJob("Thinking", async (job) => {
+      let plan: Extract<Block, { kind: "plan" }> | undefined;
+      let answer: Extract<Block, { kind: "answer" }> | undefined;
+      let raw = "";
+
+      this.kernel.onEvent((event: KernelEvent) => {
+        switch (event.type) {
+          case "plan_created": {
+            const { steps } = event.data as PlanEventData;
+            plan = this.add(
+              {
+                kind: "plan",
+                steps: steps.map((s) => ({
+                  id: s.id,
+                  label: sanitize(s.label),
+                  status: "waiting" as const,
+                })),
+              },
+              thread
+            );
+            job.label = "Working";
+            break;
+          }
+          case "step_started":
+          case "step_completed":
+          case "step_failed": {
+            const { stepId, durationMs } = event.data as StepEventData;
+            const step = plan?.steps.find((s) => s.id === stepId);
+            if (step) {
+              step.status =
+                event.type === "step_started"
+                  ? "running"
+                  : event.type === "step_completed"
+                    ? "done"
+                    : "failed";
+              step.durationMs = durationMs;
+            }
+            break;
+          }
+          case "tool_started":
+            job.label = "Working";
+            break;
+          case "answer_started":
+            job.label = "Writing";
+            break;
+          case "token":
+            raw += (event.data as { text: string }).text;
+            if (!answer) {
+              if (plan) this.add({ kind: "note", text: "" }, thread);
+              answer = this.add({ kind: "answer", text: "" }, thread);
+            }
+            answer.text = sanitize(raw).trimStart();
+            break;
+          default:
+            return;
+        }
+        this.drawSoon();
+      });
+
+      const response = await this.kernel.process(input, {
+        threadId: thread.id,
+        userId: "shell-user",
+        history: [],
+        metadata: { shell: true },
+        signal: job.abort.signal,
+      });
+      this.kernel.onEvent(() => undefined);
+
+      const content = sanitize(response.content);
+      if (job.abort.signal.aborted) {
+        this.add({ kind: "note", text: "Cancelled." }, thread);
+      } else if (response.type === "error") {
+        this.add({ kind: "error", text: content }, thread);
+      } else if (answer) {
+        answer.text = content;
+      } else {
+        this.add({ kind: "output", text: content }, thread);
+      }
+      const duration = formatDuration(response.metadata.duration_ms);
+      this.add({ kind: "note", text: `${duration}\n` }, thread);
+      thread.messageCount += 2;
+      thread.lastActivityAt = Date.now();
+    });
+  }
+
+  private askApproval(request: ApprovalRequest): Promise<ApprovalDecision> {
+    if (!this.running || this.job?.abort.signal.aborted) return Promise.resolve("deny");
+    return new Promise((resolve) => {
+      this.menu = undefined;
+      this.panel = null;
+      this.approval = {
+        request,
+        shownAt: Date.now(),
+        resolve: (decision) => {
+          this.approval = undefined;
+          resolve(decision);
+        },
+      };
+      this.draw();
+    });
+  }
+
+  // ── Ollama ───────────────────────────────────────────────────────────────
+
+  /** Look at the connection and show whatever the user needs to do next */
+  private async checkConnection(announce = false): Promise<void> {
+    const connection = this.connection!;
+    const wanted = connection.model;
+    const status = await connection.refresh();
+
+    if (status.state !== "running") {
+      this.showSetup(status);
+    } else if (!connection.ready) {
+      await this.openModelMenu(status);
+    } else {
+      if (connection.model.split(":")[0] !== wanted.split(":")[0]) {
+        this.add({
+          kind: "note",
+          text: `${wanted} isn't downloaded, so Nerva is using ${connection.model}. Change it with /models.\n`,
+        });
+      }
+      if (announce) {
+        this.add({ kind: "success", text: `Connected to Ollama ${status.version}, using ${connection.model}\n` });
+      }
+      this.warmUp();
+    }
+    this.draw();
+  }
+
+  /** Load the model in the background so the first answer isn't slow */
+  private warmUp(): void {
+    this.warming?.abort();
+    const warming = new AbortController();
+    this.warming = warming;
+    const done = () => {
+      if (this.warming === warming) this.warming = undefined;
+      this.draw();
+    };
+    this.connection!.warmUp(warming.signal).then(done, (error: Error) => {
+      if (!warming.signal.aborted && this.running) {
+        this.add({ kind: "error", text: `Couldn't load ${this.connection!.model}: ${error.message}` });
+      }
+      done();
+    });
+    this.draw();
+  }
+
+  private showSetup(status: OllamaStatus): void {
+    const other: MenuItem = {
+      label: "Use another address",
+      meta: "Ollama on another computer",
+      run: () => this.setInput("/connect "),
+    };
+    const skip: MenuItem = {
+      label: "Continue without a model",
+      meta: "read, list, search, git still work",
+      run: () => undefined,
+    };
+    const retry = (label: string): MenuItem => ({ label, run: () => this.checkConnection(true) });
+
+    if (status.state === "stopped") {
+      this.menu = {
+        title: "Connect to Ollama",
+        intro: ["Ollama is installed but not running. Nerva uses it to run AI models on your computer."],
+        index: 0,
+        items: [
+          { label: "Start Ollama", meta: "recommended", run: () => this.startOllama() },
+          other,
+          skip,
+        ],
+      };
+    } else if (status.state === "not-installed") {
+      this.menu = {
+        title: "Connect to Ollama",
+        intro: [
+          "Nerva needs Ollama, a free app that runs AI models on your computer.",
+          `Get it from ${OLLAMA_DOWNLOAD_URL}, then come back here.`,
+        ],
+        index: 0,
+        items: [
+          {
+            label: "Open the download page",
+            run: () => {
+              openInBrowser(OLLAMA_DOWNLOAD_URL);
+              this.showSetup(status);
+            },
+          },
+          retry("I've installed it"),
+          other,
+          skip,
+        ],
+      };
+    } else {
+      this.menu = {
+        title: "Connect to Ollama",
+        intro: [`Nothing answered at ${status.url}.`],
+        index: 0,
+        items: [
+          retry("Try again"),
+          {
+            label: "Use this computer instead",
+            run: () => this.connect("127.0.0.1"),
+          },
+          other,
+          skip,
+        ],
+      };
+    }
+  }
+
+  private startOllama(): Promise<void> {
+    return this.runJob("Starting Ollama", async () => {
+      await this.connection!.start();
+      await this.checkConnection(true);
+    });
+  }
+
+  private async connect(url: string): Promise<void> {
+    if (!url) return this.checkConnection(true);
+    await this.runJob(`Connecting to ${url}`, async () => {
+      await this.connection!.connect(url);
+      await this.checkConnection(true);
+    });
+  }
+
+  private async openModelMenu(known?: OllamaStatus): Promise<void> {
+    const connection = this.connection!;
+    const status = known ?? (await connection.refresh());
+    if (status.state !== "running") {
+      this.showSetup(status);
+      return this.draw();
+    }
+
+    const installed = status.models.filter((m) => !isEmbeddingModel(m));
+    const names = new Set(installed.map((m) => m.name));
+    const available = RECOMMENDED_MODELS.filter((m) => !names.has(m.name));
+    const items: Menu["items"] = [];
+    if (installed.length > 0) {
+      items.push(
+        { heading: "On this computer" },
+        ...installed.map((model) => ({
+          label: model.name,
+          meta: [model.parameterSize, formatBytes(model.sizeBytes)].filter(Boolean).join(" · "),
+          current: connection.ready && model.name === connection.model,
+          run: () => this.selectModel(model.name),
+        }))
+      );
+    }
+    if (available.length > 0) {
+      items.push(
+        { heading: "Download" },
+        ...available.map((model) => ({
+          label: model.name,
+          meta: `${model.note} · ${model.size}`,
+          run: () => this.pull(model.name),
+        }))
+      );
+    }
+    this.menu = {
+      title: "Models",
+      intro: installed.length === 0 ? ["Pick a model to download. You only do this once."] : undefined,
+      index: Math.max(0, installed.findIndex((m) => m.name === connection.model)),
+      items: [
+        ...items,
+        { label: "Another model…", meta: "ollama.com/library", run: () => this.setInput("/pull ") },
+      ],
+    };
+    this.draw();
+  }
+
+  private async selectModel(name: string): Promise<void> {
+    const model = await this.connection!.useModel(name);
+    this.add({ kind: "success", text: `Using ${model}\n` });
+    this.warmUp();
+  }
+
+  private async pull(name: string): Promise<void> {
+    if (!name) return this.setInput("/pull ");
+    const connection = this.connection!;
+    const status = await connection.refresh();
+    if (status.state !== "running") return this.showSetup(status);
+
+    const progress = this.add({
+      kind: "progress",
+      label: `Downloading ${sanitize(name)}`,
+      detail: "starting",
+    } as Extract<Block, { kind: "progress" }>);
+
+    await this.runJob("Downloading", async (job) => {
+      try {
+        await connection.pull(
+          name,
+          ({ status: stage, completed, total }) => {
+            // Small layers follow the big one. Don't let the bar jump back for them
+            if (total && total > 50e6) {
+              progress.fraction = (completed ?? 0) / total;
+              progress.detail = `${formatBytes(completed ?? 0)} of ${formatBytes(total)}`;
+            } else if (progress.fraction === undefined) {
+              progress.detail = sanitize(stage);
+            }
+            this.drawSoon();
+          },
+          job.abort.signal
+        );
+      } catch (error) {
+        progress.fraction = undefined;
+        progress.detail = "stopped";
+        if (!job.abort.signal.aborted) throw error;
+        this.add({ kind: "note", text: `Paused. Run /pull ${sanitize(name)} to pick up where it left off.\n` });
+        return;
+      }
+      progress.fraction = undefined;
+      progress.detail = "done";
+      await this.selectModel(name);
+    });
+  }
+
+  /** Show failures in the conversation instead of crashing */
+  private async guard(work: void | Promise<void>): Promise<void> {
+    try {
+      await work;
+    } catch (error) {
+      this.add({ kind: "error", text: `${sanitize((error as Error).message)}\n` });
+    }
+    this.draw();
+  }
+
+  // ── Files ────────────────────────────────────────────────────────────────
+
+  private async loadHistory(): Promise<void> {
+    // Older versions kept history in the project folder
+    for (const file of [this.historyPath, path.join(process.cwd(), ".nerva_history")]) {
+      const content = await fs.readFile(file, "utf-8").catch(() => null);
+      if (content !== null) {
+        this.history = content.split("\n").filter((line) => line.trim()).slice(-this.historySize);
+        return;
+      }
+    }
+  }
+
   private async saveHistory(): Promise<void> {
     try {
-      const historyPath = path.join(process.cwd(), ".nerva_history");
-      await fs.writeFile(historyPath, this.history.join("\n"), "utf-8");
+      await fs.mkdir(path.dirname(this.historyPath), { recursive: true });
+      // Requests can be private, so keep the file readable by this user only
+      await fs.writeFile(this.historyPath, `${this.history.join("\n")}\n`, { mode: 0o600 });
     } catch {
-      // Failed to save history
+      // Not worth interrupting exit for
     }
   }
 
-  /**
-   * Load scratchpad from file
-   */
   private async loadScratchpad(): Promise<void> {
-    try {
-      const content = await fs.readFile(this.config.scratchpadPath, "utf-8");
-      this.scratchpadContent = content.split("\n");
-    } catch {
-      this.scratchpadContent = ["# Scratchpad", "", ""];
-    }
+    const content = await fs.readFile(this.scratchpadPath, "utf-8").catch(() => "");
+    this.scratchpad = sanitize(content).split("\n");
+    this.scratchCursor = {
+      row: this.scratchpad.length - 1,
+      col: this.scratchpad[this.scratchpad.length - 1].length,
+    };
   }
 
-  /**
-   * Save scratchpad to file
-   */
   private async saveScratchpad(): Promise<void> {
+    if (!this.scratchChanged) return;
     try {
-      await fs.mkdir(path.dirname(this.config.scratchpadPath), { recursive: true });
-      await fs.writeFile(
-        this.config.scratchpadPath,
-        this.scratchpadContent.join("\n"),
-        "utf-8"
-      );
-    } catch {
-      // Failed to save scratchpad
+      await fs.mkdir(path.dirname(this.scratchpadPath), { recursive: true });
+      await fs.writeFile(this.scratchpadPath, this.scratchpad.join("\n"), "utf-8");
+      this.scratchChanged = false;
+    } catch (error) {
+      this.add({ kind: "error", text: `Couldn't save the scratchpad: ${(error as Error).message}` });
     }
   }
 }
 
+const dim = (text: string) => colorize(text, fg.brightBlack);
+const bright = (text: string) => colorize(text, fg.brightWhite);
+
+function clamp(value: number, low: number, high: number): number {
+  return Math.min(high, Math.max(low, value));
+}
+
+function oneLine(text: string): string {
+  return sanitize(text).replace(/\n+/g, " ");
+}
+
+function openInBrowser(url: string): void {
+  const [command, args]: [string, string[]] =
+    process.platform === "win32"
+      ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+      : process.platform === "darwin"
+        ? ["open", [url]]
+        : ["xdg-open", [url]];
+  const child = spawn(command, args, { detached: true, stdio: "ignore" });
+  child.on("error", () => undefined); // The address is on screen anyway
+  child.unref();
+}

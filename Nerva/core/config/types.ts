@@ -48,11 +48,26 @@ export interface ToolsConfig {
  * Policy configuration
  */
 export interface FilesystemPolicy {
+  /** Readable and writable */
   allowRoots: string[];
+  /** Readable only */
+  readRoots: string[];
   denyPatterns: string[];
   denyPaths: string[];
   maxFileSize: number;
   maxReadFiles: number;
+}
+
+/**
+ * What happens when a tool wants to change something or run a command
+ *  ask      - ask the user first
+ *  auto     - go ahead without asking
+ *  readonly - refuse
+ */
+export type ApprovalMode = "ask" | "auto" | "readonly";
+
+export interface ApprovalPolicy {
+  mode: ApprovalMode;
 }
 
 export interface NetworkPolicy {
@@ -182,6 +197,7 @@ export interface PoliciesConfig {
   screenshot: ScreenshotPolicy;
   llm: LLMPolicy;
   audit: AuditPolicy;
+  approvals: ApprovalPolicy;
 }
 
 /**

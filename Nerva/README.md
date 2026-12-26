@@ -1,457 +1,177 @@
-# Nerva
+# Nerva user guide
 
-**An LLM-native agent harness** for safely planning, routing, executing, and observing tool-using AI workflows. Its Kernel translates natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents.
+An LLM-native agent harness for your terminal, running on local models.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3-blue.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-18+-green.svg)](https://nodejs.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
----
+## Install
 
-## Quickstart (< 5 minutes)
-
-### Prerequisites
-
-- **Node.js 18+** — [Download](https://nodejs.org/)
-- **npm** or **pnpm** — Comes with Node.js
-- **Ollama** — [Download](https://ollama.com/) for local LLM inference
-
-### Installation
+You need [Node.js 18+](https://nodejs.org/), [pnpm](https://pnpm.io/) (or npm) and [Ollama](https://ollama.com/download).
 
 ```bash
-# Clone the repository
-git clone https://github.com/nerva-project/nerva.git
-cd nerva
-
-# Install dependencies
+git clone https://github.com/SaiMani-Ritish/Nerva.git
+cd Nerva/Nerva
 pnpm install
-
-# Build the project
 pnpm build
-```
-
-### Configuration
-
-```bash
-# Pull a local model with Ollama (recommended: small & fast)
-ollama pull qwen2.5:1.5b
-
-# Copy the example environment file
-cp .env.example .env
-
-# Edit .env to set your model (default: qwen2.5:1.5b)
-```
-
-### Run Nerva
-
-```bash
-# Start the interactive shell
 pnpm start
-
-# Or run directly
-node dist/packages/cli/index.js
 ```
 
-### First Commands
+Nerva finds Ollama, offers to start it, and lets you pick or download a model. There is nothing else to configure.
+
+If something doesn't work, run `node dist/packages/cli/index.js doctor`. It checks Node.js, Git, the configuration, Ollama and your model.
+
+To use the shorter `nerva` command from any folder, run `npm link` once in this folder. The examples below assume you did. Otherwise, replace `nerva` with `node dist/packages/cli/index.js`.
+
+## Connect to Ollama
+
+Nerva shows a setup menu when it needs one. You can also open it yourself:
+
+| Command | What it does |
+|---------|--------------|
+| `/connect` | Check the connection, and start Ollama if it isn't running |
+| `/connect 192.168.1.20` | Use Ollama on another computer |
+| `/models` | Switch models or download one |
+| `/pull qwen3:4b` | Download a model by name |
+
+Suggested models, with download sizes:
+
+| Model | Size | Good for |
+|-------|------|----------|
+| `gemma4:e4b` | 6.6 GB | Best results, wants 8 GB+ of memory |
+| `qwen3:4b` | 2.5 GB | A good balance |
+| `llama3.2:3b` | 2.0 GB | Light |
+| `qwen2.5:1.5b` | 1.0 GB | Smallest, basic answers |
+
+Your choice is saved in `~/.nerva/settings.json`. If your `.env` already sets `OLLAMA_MODEL` or `OLLAMA_URL`, Nerva updates that entry too, because environment variables win over saved settings.
+
+Without a model, plain commands such as `read`, `list`, `search for` and `git status` still work.
+
+## Use the shell
+
+Ask in plain words, or type a command:
 
 ```
-› read package.json
-› list files in src/
-› search for "TODO" in the codebase
-› help
+› which files handle routing?
+› explain core/kernel/router.ts
+› search the web for typescript 5 decorators
+› write a summary of README.md to workspace/summary.md
+› run node --version
+› !npm test
 ```
 
-**That's it!** You're now running Nerva.
+Nerva remembers the conversation, so "now make it shorter" works. Each thread has its own memory, which lasts until you close Nerva.
 
----
+### Workflows
 
-## What is Nerva?
+| Command | What it does |
+|---------|--------------|
+| `/review` | Review your uncommitted changes, except dependencies and lockfiles |
+| `/changes` | Summarize the last 7 days of commits |
+| `/standup` | Write a standup update from recent work |
+| `/todos` | List TODO and FIXME notes in the code |
 
-Nerva is an LLM-native agent harness. Its Kernel translates natural-language intent into governed, multi-step actions across models, tools, memory, and specialist agents:
+### Keys
 
-| Harness Concept | Nerva Implementation |
-|-----------------|----------------------|
-| Control Plane | Nerva Kernel (Intent interpretation, routing & task state) |
-| Session Memory | Context window with token budget & vector store |
-| Governed Capabilities | 15 tool providers & system adapters |
-| Specialist Workers | Planner, Executor, and Summarizer agents |
-| Governance & Policy | Allowlists, execution limits, approval rules |
-
-### Core Concepts
-
-- **Nerva Kernel** — Control plane responsible for intent interpretation, routing, lifecycle coordination, and policy checks
-- **Tools** — 15 capability providers including filesystem, web, git, docker, and code analysis
-- **Agents** — Planner, Executor, and Summarizer specialist workers for multi-step tasks
-- **Memory** — Session context management with token budget control and long-term retrieval
-
----
-
-## What Can Nerva Do?
-
-### File Operations
-```
-read package.json
-list files in src/
-search for "TODO" in the codebase
-write "hello world" to notes.txt
-```
-
-### Web Requests
-```
-fetch https://api.github.com/users/octocat
-search the web for "TypeScript best practices"
-```
-
-### System Commands
-```
-run ls -la
-execute npm --version
-```
-
-### Git Version Control
-```
-git status
-commit my changes with message "fix bug"
-diff
-log
-branch feature/new-tool
-checkout main
-```
-
-### Code Analysis
-```
-analyze src/kernel.ts
-lint src/tools/fs.ts
-show complexity of core/kernel/router.ts
-list dependencies
-refactor src/utils.ts "rename X to Y"
-```
-
-### Clipboard
-```
-paste                        (read clipboard)
-copy "hello world"           (write to clipboard)
-```
-
-### Docker Management
-```
-list containers
-docker images
-docker logs my-container
-stop my-container
-```
-
-### Database Queries
-```
-connect to ./workspace/data.db
-show tables
-query SELECT * FROM users
-schema users
-```
-
-### PDF Reading
-```
-read document.pdf
-extract pages 1-5 from report.pdf
-pdf metadata manual.pdf
-```
-
-### SSH Remote Commands
-```
-ssh user@server.com uptime
-remote user@prod df -h
-```
-
-### Email
-```
-send email to john@example.com subject "Meeting" body "See you at 3pm"
-list emails
-```
-
-### Calendar
-```
-what's on my calendar today?
-schedule meeting "Team standup" tomorrow at 10am
-```
-
-### Image Analysis
-```
-describe screenshot.png
-ocr document-scan.jpg
-analyze photo.png "what color is the car?"
-```
-
-### Audio
-```
-transcribe recording.mp3
-speak "Hello, world!"
-analyze audio.wav
-```
-
-### Screenshot
-```
-take a screenshot
-capture region 0 0 800 600
-```
-
-### Conversational AI
-```
-Hello, what can you do?
-Help me understand this project
-Explain how the kernel works
-```
-
-### Shell Shortcuts
-
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl+K` | Open command palette |
-| `Ctrl+T` | Thread selector (multiple conversations) |
+| Key | Action |
+|-----|--------|
+| `/` then `Tab` | Complete a command |
+| `Ctrl+K` | Command menu |
+| `Ctrl+T` | Threads |
 | `Ctrl+P` | Scratchpad for notes |
-| `↑` / `↓` | Browse command history |
-| `?` | Help menu |
-| `Ctrl+C` | Exit Nerva |
+| `Ctrl+L` | Clear the screen |
+| `PgUp` `PgDn` | Scroll |
+| `↑` `↓` | Input history |
+| `?` | Help |
+| `Ctrl+C` | Cancel the current request, or exit |
 
----
+## Use it from scripts
 
-## 🛠️ Features
-
-### Interactive Shell
-
-- **Input line** with streaming output
-- **Command palette** (Ctrl+K) for quick actions
-- **Thread management** (Ctrl+T) for multiple conversations
-- **Scratchpad** (Ctrl+P) for notes
-- **History** with persistence
-
-### Built-in Tools (15 total)
-
-| Tool | Description | Status |
-|------|-------------|--------|
-| `fs` | File operations (read, write, list, search) | Enabled |
-| `web` | HTTP requests and web search | Enabled |
-| `process` | Execute system commands | Enabled |
-| `git` | Git version control (status, commit, diff, log, push, pull) | Enabled |
-| `code` | Code analysis, linting, complexity, refactoring | Enabled |
-| `clipboard` | System clipboard read/write | Enabled |
-| `docker` | Container management (ps, images, logs, start, stop) | Opt-in |
-| `database` | SQLite queries (query, tables, schema) | Opt-in |
-| `pdf` | PDF reading and text extraction | Enabled |
-| `ssh` | Remote server commands via SSH | Opt-in |
-| `email` | Send and read emails via SMTP/IMAP | Opt-in |
-| `calendar` | Google Calendar integration | Opt-in |
-| `image` | Image analysis via Ollama vision models | Opt-in |
-| `audio` | Transcription (Whisper) and text-to-speech | Opt-in |
-| `screenshot` | Screen capture (full, window, region) | Opt-in |
-
-> **Enabled** = works out of the box. **Opt-in** = needs external setup (toggle in `config/tools.yaml`).
-
-### Security
-
-- **Sandboxed filesystem** — Only access allowed directories
-- **Command whitelist** — Only approved commands can run
-- **Git push disabled by default** — Prevents accidental pushes
-- **Database read-only by default** — No accidental writes
-- **SSH hosts must be whitelisted** — No surprise connections
-- **Email send disabled by default** — No spam risk
-- **Rate limiting** — Protection against runaway requests
-- **Secret redaction** — Sensitive data never logged
-
----
-
-## ⚙️ Configuration
-
-Configuration files live in `config/`:
-
-```
-config/
-├── models.yaml      # Model definitions
-├── tools.yaml       # Tool settings
-└── policies.yaml    # Security policies
+```bash
+nerva ask "which license does this project use?"
+nerva ask --yes "write a summary of README.md to workspace/summary.md"
+nerva review > review.md
 ```
 
-### Environment Variables
+The answer goes to stdout and progress to stderr. The exit code is 0 on success, 1 on an error, and 2 if Nerva needs more details. Changes are refused when there is no terminal to ask on, unless you pass `--yes`.
+
+Run `nerva help` for all commands and options.
+
+## Safety
+
+- **Nerva asks first.** Writing files, committing and running any command need your approval. `a` allows the same kind of action until you exit; for commands, that means that exact command.
+- **Files.** Nerva can read the folder you start it in and write only to `workspace/`, `scratch/` and `examples/`. Hidden files such as `.env`, keys, and anything outside are off limits, including through links.
+- **Commands.** Only programs on the whitelist can run. This limits which programs start, not what they do: `node` or `python` can do anything you can, so read a command before approving it.
+- **Web.** Private network addresses are blocked, including after redirects.
+- **Git push** is off by default.
+
+## Configuration
+
+| File | What it controls |
+|------|------------------|
+| `config/policies.yaml` | Approvals, folders, commands, network limits |
+| `config/tools.yaml` | Which tools are on |
+
+Restart Nerva after a change. Two common ones, in `policies.yaml`:
+
+```yaml
+approvals:
+  mode: ask        # or: auto (never ask), readonly (refuse all changes)
+
+filesystem:
+  allow_roots:     # Nerva can read and write here
+    - ./workspace
+    - ./docs       # added
+```
+
+If the folder you start Nerva in has its own `config/policies.yaml`, Nerva uses that `config/` folder instead.
 
 | Variable | Description |
 |----------|-------------|
-| `OLLAMA_MODEL` | Ollama model name (e.g., `qwen2.5:1.5b`, `llama3:8b`) |
-| `OLLAMA_HOST` | Ollama server URL (default: `http://localhost:11434`) |
-| `NERVA_LOG_LEVEL` | Logging level (debug, info, warn, error) |
-| `NERVA_CONFIG_DIR` | Custom config directory |
+| `OLLAMA_URL` | Ollama address (default `http://127.0.0.1:11434`) |
+| `OLLAMA_MODEL` | Model to use |
+| `OLLAMA_NUM_CTX` | Context window in tokens (default 8192). Larger needs more memory |
+| `NERVA_CONFIG_DIR` | Configuration folder |
+| `NERVA_HOME` | Settings and history folder (default `~/.nerva`) |
+| `NERVA_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
+| `NO_COLOR` | Turn off color |
 
-### Example: Change Default Model
+## Tools
 
-Edit your `.env` file:
+On by default: `fs`, `web`, `process`, `git`, `code`, `clipboard`, `pdf`. Off until you set them up: `docker`, `database`, `ssh`, `email`, `calendar`, `image`, `audio`, `screenshot`. See the [tool reference](run.md).
 
-```bash
-# Use a different Ollama model
-OLLAMA_MODEL=llama3:8b
+## Limits
 
-# Or use phi3 for even faster responses
-OLLAMA_MODEL=phi3:mini
-```
+- Answers are as good as the model. Small models make mistakes, so check anything important.
+- Plans are fixed before they run. For questions that span many files, name the file or folder you mean.
+- The first answer after a start is slower while the model loads.
+- The app uses Ollama only. The OpenAI adapter in `core/models/` works from code but isn't connected to the shell.
 
-Available models: [Ollama Library](https://ollama.com/library)
-
-### Example: Add Filesystem Root
-
-Edit `config/policies.yaml`:
-
-```yaml
-filesystem:
-  allow_roots:
-    - ./workspace
-    - ./scratch
-    - /home/user/projects  # Add your directory
-```
-
----
-
-## CLI Commands
+## Develop
 
 ```bash
-nerva                    # Start the shell
-nerva run                # Start with options
-nerva run -l debug       # Enable debug logging
-nerva run -c ./my-config # Use custom config directory
-
-nerva config             # Show current configuration
-nerva model list         # List available models
-nerva model pull <name>  # Download a model
-
-nerva help               # Show help
-nerva version            # Show version
+pnpm dev         # rebuild on change
+pnpm test:unit
+pnpm test:e2e
+pnpm lint
 ```
 
----
+| Folder | Contents |
+|--------|----------|
+| `core/kernel/` | Commands, intent, routing, approvals, workflows |
+| `core/agents/` | Planner, executor, summarizer |
+| `core/tools/` | The 15 tools and the path guard |
+| `core/models/` | Ollama connection and model adapters |
+| `core/memory/` | Conversation memory |
+| `apps/shell/` | Terminal interface |
+| `packages/cli/` | `nerva` command |
+| `examples/` | Using the kernel and agents from code |
 
-## Project Structure
+To add a tool, implement the `Tool` interface from `core/tools/types.ts` and register it in `core/tools/index.ts`. Its operations need approval unless you list them as read-only in `core/kernel/approvals.ts`. To add a workflow, add an entry to `core/kernel/workflows.ts`; it becomes a slash command and a CLI command.
 
-```
-nerva/
-├── apps/
-│   └── shell/           # Interactive TUI
-├── core/
-│   ├── kernel/          # Intent parsing, routing, orchestration
-│   ├── agents/          # Planner, Executor, Summarizer
-│   ├── tools/           # Filesystem, Web, Process tools
-│   ├── models/          # LLM adapters (Ollama, Local, Fallback)
-│   ├── memory/          # Context manager, Vector store, Logger
-│   └── config/          # Configuration system
-├── packages/
-│   └── cli/             # Command-line interface
-├── config/              # Default configuration files
-├── test/                # Unit and E2E tests
-└── docs/                # Documentation
-```
-
----
-
-## Development
-
-### Run Tests
-
-```bash
-pnpm test              # Run all tests
-pnpm test:unit         # Unit tests only
-pnpm test:e2e          # End-to-end tests
-pnpm test:coverage     # With coverage report
-```
-
-### Development Mode
-
-```bash
-pnpm dev               # Watch mode with auto-rebuild
-```
-
-### Linting & Formatting
-
-```bash
-pnpm lint              # Run ESLint
-pnpm lint:fix          # Fix linting issues
-pnpm format            # Format with Prettier
-```
-
----
-
-## Extending Nerva
-
-### Add a Custom Tool
-
-```typescript
-// core/tools/my-tool.ts
-import type { Tool, ToolResult } from "./types";
-
-export class MyTool implements Tool {
-  name = "my-tool";
-  description = "Does something useful";
-  parameters = {
-    type: "object",
-    properties: {
-      input: { type: "string" }
-    }
-  };
-
-  async execute(input: unknown): Promise<ToolResult> {
-    // Implementation
-    return {
-      success: true,
-      output: "Result",
-      metadata: { duration_ms: 10 }
-    };
-  }
-}
-```
-
-### Add a Custom Agent
-
-See `core/agents/` for examples of Planner, Executor, and Summarizer agents.
-
----
-
-## 📚 Documentation
-
-- [Architecture](docs/architecture.md) — System design and data flow
-- [Build Plan](docs/PLAN.md) — Development roadmap
-- [Prompt Templates](docs/prompts/) — LLM system prompts
-- [Contributing](CONTRIBUTING.md) — How to contribute
-
----
-
-## Contributing
-
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-```bash
-# Fork and clone
-git clone https://github.com/YOUR_USERNAME/nerva.git
-
-# Create a branch
-git checkout -b feature/my-feature
-
-# Make changes and test
-pnpm test
-
-# Submit a pull request
-```
-
----
+More: [architecture](docs/architecture.md), [demo guide](docs/DEMO.md), [contributing](CONTRIBUTING.md), [changelog](CHANGELOG.md).
 
 ## License
 
-Apache License 2.0 — See [LICENSE](LICENSE) for details.
-
----
-
-## Acknowledgments
-
-- [Ollama](https://ollama.com/) — Local LLM server
-- [Qwen](https://qwenlm.github.io/) — Efficient open-weight models
-- [llama.cpp](https://github.com/ggerganov/llama.cpp) — Local model inference
-
----
-
-<p align="center">
-  <strong>Nerva</strong> — Rethinking the OS for the AI age
-</p>
-
+[Apache-2.0](LICENSE)

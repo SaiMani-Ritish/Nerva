@@ -281,9 +281,9 @@ describe("SummarizerAgent", () => {
         text: "Long text ".repeat(100),
       });
 
-      // Brief level has 200 char target, so maxTokens should be ~300
+      // Brief level has 200 char target, plus room for the other fields
       const call = (adapter.generate as ReturnType<typeof vi.fn>).mock.calls[0];
-      expect(call[1].maxTokens).toBe(300); // 200 * 1.5
+      expect(call[1].maxTokens).toBe(800); // 200 * 1.5 + 500
     });
   });
 });

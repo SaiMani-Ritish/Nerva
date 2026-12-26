@@ -1,24 +1,10 @@
-# Quickstart Minimal Example
+# Quickstart
 
-A 100-line demo showing the basics of Nerva with one model and two tools.
+Uses the kernel from code with one model, two tools and an approval callback that refuses every change.
 
-## What This Demonstrates
-
-- Initializing the kernel
-- Setting up a model adapter
-- Registering tools
-- Processing a simple query
-- Processing a complex multi-step query
-
-## Running
+Run from the `Nerva/` app folder, with Ollama running:
 
 ```bash
-cd examples/quickstart_minimal
-npm install
-npm start
+pnpm build
+node dist/examples/quickstart_minimal/index.js
 ```
-
-## Code
-
-See `index.ts` for the complete example.
-

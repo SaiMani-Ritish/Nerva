@@ -1,33 +1,20 @@
 # Models
 
-Model adapters provide a unified interface for different LLM providers.
-
-## Adapters
-
-- `adapter.ts` - Base adapter interface
-- `local-adapter.ts` - llama.cpp integration (local models)
-- `openai-adapter.ts` - OpenAI API
-- `anthropic-adapter.ts` - Anthropic API
-- `fallback-adapter.ts` - Local-first with cloud fallback
-
-## Interface
-
-All adapters implement `ModelAdapter`:
+| File | Purpose |
+|------|---------|
+| `ollama-session.ts` | The app's current connection: server, model, readiness |
+| `ollama-manager.ts` | Finds and starts Ollama, downloads models |
+| `ollama-adapter.ts` | Generates text, with streaming and structured output |
+| `openai-adapter.ts` | OpenAI. Not connected to the app yet |
+| `local-adapter.ts` | Placeholder for llama.cpp. Not implemented |
+| `fallback-adapter.ts` | Tries one adapter, then another |
 
 ```typescript
-interface ModelAdapter {
-  generate(prompt: Prompt, options: GenOptions): Promise<LLMOutput>;
-  embed(text: string): Promise<Embedding>;
-  getCapabilities(): ModelCapabilities;
+const session = new OllamaSession();
+await session.refresh();
+if (session.ready) {
+  const { text } = await session.adapter.generate({
+    messages: [{ role: "user", content: "Hello" }],
+  });
 }
 ```
-
-## Usage
-
-```typescript
-import { LocalAdapter } from "./local-adapter";
-
-const adapter = new LocalAdapter({ modelPath: "./models/llama-3-8b.gguf" });
-const output = await adapter.generate({ messages: [...] }, { maxTokens: 1000 });
-```
-
