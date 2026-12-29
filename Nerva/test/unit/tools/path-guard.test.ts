@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { promises as fs } from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -46,6 +46,17 @@ describe("PathGuard", () => {
     ["a link that leaves the sandbox", ["project", "workspace", "link", "private.txt"]],
   ])("refuses %s", async (_name, parts) => {
     await expect(new PathGuard(policy).check(at(...parts), "read")).rejects.toThrow();
+  });
+
+  it("follows the current folder when the policy has relative roots", async () => {
+    const guard = new PathGuard({ allowRoots: ["./workspace"], readRoots: ["."], denyPatterns: [".*"], denyPaths: [] });
+    await expect(guard.check(at("project", "a.txt"), "read")).rejects.toThrow("outside sandbox");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(at("project"));
+    await expect(guard.check("a.txt", "read")).resolves.toBe(at("project", "a.txt"));
+    await expect(guard.check("a.txt", "write")).rejects.toThrow("read-only");
+    await expect(guard.check(".env", "read")).rejects.toThrow("blocked by policy");
+    await expect(guard.check("package.json/../../outside/private.txt", "read")).rejects.toThrow("outside sandbox");
+    cwd.mockRestore();
   });
 
   it("refuses to write through a link that leaves the sandbox", async () => {

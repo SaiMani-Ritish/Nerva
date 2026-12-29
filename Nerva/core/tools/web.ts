@@ -3,6 +3,7 @@
  */
 
 import type { Tool, ToolResult } from "./types.js";
+import { decodeEntities, htmlToText } from "./html.js";
 
 export interface WebInput {
   action: "fetch" | "search";
@@ -327,35 +328,6 @@ function isPrivateAddress(hostname: string): boolean {
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168)
   );
-}
-
-function decodeEntities(text: string): string {
-  const named: Record<string, string> = {
-    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
-    ndash: "–", mdash: "—", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“",
-  };
-  return text.replace(/&(#x?[0-9a-f]+|\w+);/gi, (match, code: string) => {
-    if (code[0] !== "#") return named[code.toLowerCase()] ?? match;
-    const hex = code[1].toLowerCase() === "x";
-    const point = parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
-    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
-  });
-}
-
-export function htmlToText(html: string): string {
-  return decodeEntities(
-    html
-      .replace(/<!--[\s\S]*?-->/g, "")
-      .replace(/<(script|style|noscript|svg|template|head)\b[\s\S]*?<\/\1>/gi, "")
-      .replace(/<li\b[^>]*>/gi, "\n- ")
-      .replace(/<(br|\/?(p|div|h[1-6]|tr|ul|ol|section|article|table|pre))\b[^>]*>/gi, "\n")
-      .replace(/<\/?(a|b|i|em|strong|span|code|mark|small|sub|sup|u)\b[^>]*>/gi, "")
-      .replace(/<[^>]+>/g, " ")
-  )
-    .replace(/[^\S\n]+/g, " ")
-    .replace(/ *\n */g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 export function parseDuckDuckGo(html: string): SearchResult[] {

@@ -84,21 +84,25 @@ async function realPath(target: string): Promise<string> {
 }
 
 export class PathGuard {
-  private readonly baseDir: string;
-  private readonly writeRoots: string[];
-  private readonly readRoots: string[];
-  private readonly denyPaths: string[];
   private readonly denyPatterns: RegExp[];
-  private readonly writeLabels: string;
 
-  constructor(policy: PathPolicy, baseDir: string = process.cwd()) {
-    const resolve = (p: string) => path.resolve(baseDir, p);
-    this.baseDir = baseDir;
-    this.writeRoots = policy.allowRoots.map(resolve);
-    this.readRoots = [...this.writeRoots, ...(policy.readRoots ?? []).map(resolve)];
-    this.denyPaths = policy.denyPaths.map(resolve);
+  /** Relative paths in the policy start at baseDir: by default, the current folder */
+  constructor(
+    private readonly policy: PathPolicy,
+    private readonly baseDir?: string
+  ) {
     this.denyPatterns = policy.denyPatterns.map(denyGlobToRegExp);
-    this.writeLabels = policy.allowRoots.join(", ");
+  }
+
+  // Worked out for every check, because the user can change folder
+  private resolve = (p: string): string => path.resolve(this.baseDir ?? process.cwd(), p);
+
+  private get writeRoots(): string[] {
+    return this.policy.allowRoots.map(this.resolve);
+  }
+
+  private get readRoots(): string[] {
+    return [...this.writeRoots, ...(this.policy.readRoots ?? []).map(this.resolve)];
   }
 
   /**
@@ -108,7 +112,7 @@ export class PathGuard {
     if (typeof target !== "string" || target.includes("\0")) {
       throw new Error("Access denied: invalid path is outside sandbox");
     }
-    const resolved = path.resolve(this.baseDir, target);
+    const resolved = this.resolve(target);
 
     // NTFS alternate data streams ("x.pem::$DATA") would dodge the patterns
     if (process.platform === "win32" && resolved.slice(2).includes(":")) {
@@ -136,7 +140,7 @@ export class PathGuard {
    * True if a deny rule covers this absolute path
    */
   isDenied(absolute: string, roots: string[] = this.readRoots): boolean {
-    if (this.denyPaths.some((deny) => isInside(absolute, deny))) return true;
+    if (this.policy.denyPaths.some((deny) => isInside(absolute, this.resolve(deny)))) return true;
     return roots
       .filter((root) => isInside(absolute, root))
       .some((root) => {
@@ -160,7 +164,7 @@ export class PathGuard {
     }
     if (access === "write" && !writeRoots.some((root) => isInside(absolute, root))) {
       throw new Error(
-        `Access denied: '${label}' is read-only. Writable folders: ${this.writeLabels}`
+        `Access denied: '${label}' is read-only. Writable folders: ${this.policy.allowRoots.join(", ")}`
       );
     }
   }

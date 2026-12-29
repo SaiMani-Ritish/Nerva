@@ -6,6 +6,7 @@ Takes a request, decides how to handle it, and returns a response.
 |------|---------|
 | `kernel.ts` | The main loop, approvals, answers, events |
 | `commands.ts` | Recognizes plain commands without a model |
+| `common-commands.ts` | Shell commands to suggest after `$`, and for the model to refer to |
 | `workflows.ts` | Ready-made tasks such as `/review` |
 | `intent-parser.ts` | Uses the model to classify everything else |
 | `router.ts` | Chat, direct tool call, or plan |

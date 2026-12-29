@@ -14,10 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live steps, streamed answers, and Ctrl+C to cancel
 - Conversation memory for each thread
 - Workflows: `/review`, `/changes`, `/standup`, `/todos`
+- `$` runs your own commands in the same terminal, including `vim`. Nerva can read the output, and `$cd` moves it to another folder
+- Suggestions for common shell commands, checked against the Ubuntu, Red Hat and MDN guides
 - `nerva ask`, `nerva doctor`, `nerva model use`, and workflow commands for scripts
 - Plain commands such as `read package.json` run without a model
 - Real web search, through DuckDuckGo with Wikipedia as a fallback
 - Searching inside files, not just their names
+- Web pages are read as an article: no menus, and with tables and code blocks intact
 - Working examples, a demo guide, and tests for the shell, approvals, path guard and Ollama connection
 
 ### Changed

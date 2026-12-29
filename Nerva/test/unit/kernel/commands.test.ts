@@ -17,7 +17,7 @@ describe("parseCommand", () => {
     ["fetch https://example.com", direct("web", "fetch", { url: "https://example.com" })],
     ["git status", direct("git", "status")],
     ["log 5", direct("git", "log", { count: 5 })],
-    ["!node --version", direct("process", "exec", { command: "node", args: ["--version"] })],
+    ["run node --version", direct("process", "exec", { command: "node", args: ["--version"] })],
     ["run git status", direct("git", "status")],
   ])("understands %s", (input, expected) => {
     expect(parseCommand(input)).toEqual(expected);

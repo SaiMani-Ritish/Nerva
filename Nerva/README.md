@@ -58,10 +58,27 @@ Ask in plain words, or type a command:
 › search the web for typescript 5 decorators
 › write a summary of README.md to workspace/summary.md
 › run node --version
-› !npm test
 ```
 
 Nerva remembers the conversation, so "now make it shorter" works. Each thread has its own memory, which lasts until you close Nerva.
+
+### Run your own commands
+
+Put `$` in front to run a command in your own shell, right where you are:
+
+```
+› $npm test
+› why did that fail?
+› $vim src/app.js
+› $cd ../other-project
+```
+
+- Nerva reads the output, so you can ask about it.
+- `vim`, `less`, `ssh` and other full-screen programs get the whole terminal. Nerva comes back when you quit them. For a program Nerva doesn't recognize, use `$$`, as in `$$ my-tool`.
+- `$cd` moves Nerva too, so it reads and works in the new folder. The folder is shown at the bottom left.
+- Type `$` to see common commands, and `Tab` to complete one. You can also ask, for example "how do I unpack a tar file?"
+
+Commands run in the shell set in `SHELL`. On Windows without one, that is Git Bash, or PowerShell if Git isn't installed.
 
 ### Workflows
 
@@ -76,7 +93,7 @@ Nerva remembers the conversation, so "now make it shorter" works. Each thread ha
 
 | Key | Action |
 |-----|--------|
-| `/` then `Tab` | Complete a command |
+| `/` or `$` then `Tab` | Complete a command |
 | `Ctrl+K` | Command menu |
 | `Ctrl+T` | Threads |
 | `Ctrl+P` | Scratchpad for notes |
@@ -101,7 +118,8 @@ Run `nerva help` for all commands and options.
 ## Safety
 
 - **Nerva asks first.** Writing files, committing and running any command need your approval. `a` allows the same kind of action until you exit; for commands, that means that exact command.
-- **Files.** Nerva can read the folder you start it in and write only to `workspace/`, `scratch/` and `examples/`. Hidden files such as `.env`, keys, and anything outside are off limits, including through links.
+- **Your own commands.** What you type after `$` runs at once, with no approval or whitelist, as in any terminal. Only you can start one: the model can suggest a command but never run it this way.
+- **Files.** Nerva can read the folder you are in and write only to `workspace/`, `scratch/` and `examples/`. Hidden files such as `.env`, keys, and anything outside are off limits, including through links.
 - **Commands.** Only programs on the whitelist can run. This limits which programs start, not what they do: `node` or `python` can do anything you can, so read a command before approving it.
 - **Web.** Private network addresses are blocked, including after redirects.
 - **Git push** is off by default.

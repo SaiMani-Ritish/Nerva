@@ -12,6 +12,7 @@ import type {
   StepEventData,
 } from "../../core/kernel/kernel.js";
 import type { ApprovalDecision, ApprovalRequest } from "../../core/kernel/approvals.js";
+import { COMMON_COMMANDS } from "../../core/kernel/common-commands.js";
 import { WORKFLOWS } from "../../core/kernel/workflows.js";
 import { nervaHome } from "../../core/config/settings.js";
 import { isEmbeddingModel } from "../../core/models/ollama-session.js";
@@ -24,6 +25,13 @@ import { colorize, fg } from "./ansi.js";
 import { getBannerLines, getExitBannerString } from "./banner.js";
 import { KeyReader, type Key } from "./keys.js";
 import { formatDuration, Renderer, selectableItems } from "./renderer.js";
+import {
+  dropRedrawn,
+  needsTerminal,
+  resolveFolder,
+  runAttached,
+  runCaptured,
+} from "./terminal.js";
 import { sanitize } from "./text.js";
 import type {
   Block,
@@ -40,12 +48,23 @@ import type {
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_BLOCKS = 500;
 const APPROVAL_DELAY_MS = 400;
+/** Output kept from one command: on screen, and for the model to read */
+const MAX_COMMAND_OUTPUT = 200_000;
+const MAX_REMEMBERED_OUTPUT = 4000;
 
 interface SlashCommand {
   name: string;
   args?: string;
   description: string;
   run: (args: string) => void | Promise<void>;
+}
+
+/** An entry in the list above the prompt */
+interface Suggestion {
+  label: string;
+  description: string;
+  /** What Tab puts in the prompt */
+  insert: string;
 }
 
 /** Work in progress that ctrl+c can cancel */
@@ -102,6 +121,9 @@ export class NervaShell {
   private timer?: ReturnType<typeof setInterval>;
   private pendingDraw?: ReturnType<typeof setTimeout>;
   private running = false;
+  /** True while another program, such as vim, has the terminal */
+  private handedOver = false;
+  private previousFolder?: string;
   private onStopped?: () => void;
   private restoreConsole?: () => void;
 
@@ -115,7 +137,8 @@ export class NervaShell {
     this.connection = config.connection;
     this.historyPath = config.historyPath ?? path.join(nervaHome(), "history");
     this.historySize = config.historySize ?? 200;
-    this.scratchpadPath = config.scratchpadPath ?? "./scratch/scratchpad.md";
+    // Absolute, so it stays the same file when the folder changes
+    this.scratchpadPath = path.resolve(config.scratchpadPath ?? "./scratch/scratchpad.md");
     this.commands = this.buildCommands();
     this.thread = this.createThread("Main");
 
@@ -218,7 +241,7 @@ export class NervaShell {
   }
 
   private draw(): void {
-    if (!this.running) return;
+    if (!this.running || this.handedOver) return;
     clearTimeout(this.pendingDraw);
     this.pendingDraw = undefined;
     this.renderer.draw(this.buildView());
@@ -247,10 +270,7 @@ export class NervaShell {
       scroll: this.scroll,
       input: this.text,
       cursor: this.cursor,
-      suggestions: suggestions.map((c) => ({
-        name: `/${c.name}${c.args ? ` ${c.args}` : ""}`,
-        description: c.description,
-      })),
+      suggestions: suggestions.map((s) => ({ name: s.label, description: s.description })),
       suggestionIndex: this.suggestionIndex,
       activity,
       approval: this.approval && {
@@ -261,7 +281,7 @@ export class NervaShell {
       menu: this.menu,
       panel: this.buildPanel(),
       statusLeft: dim(
-        `${this.thread.name}${count > 0 ? ` · ${count} ${count === 1 ? "message" : "messages"}` : ""}`
+        `${sanitize(path.basename(process.cwd()) || process.cwd())} · ${this.thread.name}${count > 0 ? ` · ${count} ${count === 1 ? "message" : "messages"}` : ""}`
       ),
       statusRight: this.connectionLabel(),
     };
@@ -296,10 +316,9 @@ export class NervaShell {
     return [
       "Ask in plain words, or type a command:",
       "",
+      row("$cmd", "run it in your own shell: $npm test, $vim x, $cd .."),
       row("read x", "read, list, search for, fetch, run, git …"),
-      row("!cmd", "run a command"),
       row("/", "all slash commands"),
-      "",
       row("ctrl+k", "command menu"),
       row("ctrl+t", "threads"),
       row("ctrl+p", "scratchpad"),
@@ -308,7 +327,7 @@ export class NervaShell {
       row("↑ ↓", "input history"),
       row("ctrl+c", "cancel, or exit"),
       "",
-      dim("Nerva asks before it changes anything."),
+      dim("Nerva asks before it changes anything. What you type after $ runs at once."),
       dim("Any key closes this."),
     ];
   }
@@ -324,9 +343,10 @@ export class NervaShell {
         "",
         example("/changes", "what happened here this week"),
         example("/review", "check your uncommitted work"),
+        example("$npm test", "run a command, then ask about it"),
         example("explain package.json", "or just ask, in plain words"),
         "",
-        dim("  / commands  ·  ? help  ·  ctrl+c exit"),
+        dim("  / commands  ·  $ shell  ·  ? help  ·  ctrl+c exit"),
         "",
       ],
     });
@@ -422,11 +442,11 @@ export class NervaShell {
     const suggestions = this.suggestions();
     switch (key.name) {
       case "enter":
-        return this.submit(suggestions[this.suggestionIndex]);
+        // After "$", run exactly what was typed, never a suggestion
+        return this.submit(this.text.startsWith("$") ? undefined : suggestions[this.suggestionIndex]);
       case "tab":
         if (suggestions[this.suggestionIndex]) {
-          const { name, args } = suggestions[this.suggestionIndex];
-          this.setInput(`/${name}${args ? " " : ""}`);
+          this.setInput(suggestions[this.suggestionIndex].insert);
         }
         return;
       case "up":
@@ -592,20 +612,36 @@ export class NervaShell {
     }
   }
 
-  private suggestions(): SlashCommand[] {
-    const typed = this.text.match(/^\/(\S*)$/);
+  private suggestions(): Suggestion[] {
+    const typed = this.text.match(/^([/$])(\S*)$/);
     // While stepping through history, up and down keep moving through it
     if (!typed || this.historyIndex !== -1) return [];
-    return this.commands.filter((c) => c.name.startsWith(typed[1].toLowerCase()));
+    const start = typed[2].toLowerCase();
+
+    if (typed[1] === "$") {
+      return COMMON_COMMANDS.filter((c) => c.usage.startsWith(start)).map((c) => ({
+        label: `$${c.usage}`,
+        description: c.description,
+        // Up to the first word the user has to fill in
+        insert: `$${c.usage.replace(/[A-Z]{3,}.*$/, "")}`,
+      }));
+    }
+    return this.commands
+      .filter((c) => c.name.startsWith(start))
+      .map((c) => ({
+        label: `/${c.name}${c.args ? ` ${c.args}` : ""}`,
+        description: c.description,
+        insert: `/${c.name}${c.args ? " " : ""}`,
+      }));
   }
 
-  private submit(suggestion?: SlashCommand): void {
+  private submit(suggestion?: Suggestion): void {
     let input = this.text.trim();
     if (!input) return;
 
-    if (suggestion && input !== `/${suggestion.name}`) {
-      if (suggestion.args) return this.setInput(`/${suggestion.name} `);
-      input = `/${suggestion.name}`;
+    if (suggestion && input !== suggestion.insert.trim()) {
+      if (suggestion.insert.endsWith(" ")) return this.setInput(suggestion.insert);
+      input = suggestion.insert;
     }
 
     const words: Record<string, string> = { help: "/help", exit: "/exit", quit: "/exit", clear: "/clear" };
@@ -633,7 +669,136 @@ export class NervaShell {
       this.add({ kind: "error", text: `There's no /${match[1]} command. Type / to see them all.` });
       return;
     }
-    void this.guard(command ? command.run(match[2].trim()) : this.ask(input));
+    if (input.startsWith("$")) void this.guard(this.runCommand(input.slice(1).trim()));
+    else void this.guard(command ? command.run(match[2].trim()) : this.ask(input));
+  }
+
+  // ── The user's own commands ──────────────────────────────────────────────
+
+  /**
+   * Run what the user typed after "$". It is their command, so there is no
+   * approval. Nerva keeps the output, so they can ask about it.
+   */
+  private async runCommand(line: string): Promise<void> {
+    // "$$ command" hands over the terminal even if Nerva doesn't know the program
+    const forced = line.startsWith("$");
+    let command = forced ? line.slice(1).trim() : line;
+    if (!command) return;
+    this.add({ kind: "user", text: `$ ${sanitize(command)}` });
+
+    // A shell started for one command can't change our folder, so do it here
+    const cd = command.match(/^cd(?:\s+("[^"]+"|'[^']+'|[^\s&|;<>]+))?\s*(?:&&\s*(.+))?$/);
+    if (cd) {
+      this.changeFolder((cd[1] ?? "").replace(/^(["'])(.*)\1$/, "$2"));
+      await this.kernel.remember(this.thread.id, `I moved to the folder ${process.cwd()}`);
+      if (!cd[2]) return;
+      command = cd[2];
+    }
+
+    if (forced || needsTerminal(command)) await this.handOver(command, forced);
+    else await this.capture(command);
+  }
+
+  private changeFolder(target: string): void {
+    const folder = resolveFolder(target, this.previousFolder);
+    const from = process.cwd();
+    try {
+      process.chdir(folder);
+    } catch {
+      throw new Error(`No such folder: ${folder}`);
+    }
+    this.previousFolder = from;
+    this.add({ kind: "success", text: `${sanitize(process.cwd())}\n` });
+  }
+
+  /** Run a command inside the interface, showing output as it arrives */
+  private async capture(command: string): Promise<void> {
+    const thread = this.thread;
+    const started = Date.now();
+    let block: Extract<Block, { kind: "output" }> | undefined;
+    let raw = "";
+    let refresh: ReturnType<typeof setTimeout> | undefined;
+    const show = () => {
+      refresh = undefined;
+      const text = sanitize(dropRedrawn(raw)).trimEnd();
+      if (!text) return;
+      block ??= this.add({ kind: "output", text: "", tail: true }, thread);
+      block.text = text;
+      this.draw();
+    };
+
+    await this.runJob("Running", async (job) => {
+      const code = await runCaptured(
+        command,
+        (chunk) => {
+          raw = (raw + chunk).slice(-MAX_COMMAND_OUTPUT);
+          refresh ??= setTimeout(show, 60);
+        },
+        job.abort.signal
+      ).finally(() => clearTimeout(refresh));
+      show();
+
+      const duration = formatDuration(Date.now() - started);
+      if (job.abort.signal.aborted) this.add({ kind: "note", text: "Cancelled.\n" }, thread);
+      else if (code === 0) this.add({ kind: "note", text: `${duration}\n` }, thread);
+      else this.add({ kind: "error", text: `exit code ${code} · ${duration}\n` }, thread);
+
+      const ending = job.abort.signal.aborted ? "I cancelled it." : `Exit code: ${code}`;
+      await this.rememberCommand(thread, command, block?.text || "(no output)", ending);
+    });
+  }
+
+  /** Give a program the whole terminal, and take it back when it ends */
+  private async handOver(command: string, wait: boolean): Promise<void> {
+    const thread = this.thread;
+    this.handedOver = true;
+    this.input.off("data", this.onData);
+    this.input.pause?.();
+    if (this.input.isTTY) this.input.setRawMode?.(false);
+    this.renderer.close();
+
+    let code: number;
+    try {
+      code = await runAttached(command);
+      // Keep errors, and output that isn't on a screen of its own, readable
+      if (wait || code !== 0) {
+        this.output.write(`\n${dim(`exit code ${code} · press any key to go back to Nerva`)}`);
+        if (this.input.isTTY) this.input.setRawMode?.(true);
+        await new Promise<void>((resolve) => {
+          this.input.once("data", () => resolve());
+          this.input.resume?.();
+        });
+      }
+    } finally {
+      if (this.input.isTTY) this.input.setRawMode?.(true);
+      this.input.on("data", this.onData);
+      this.input.resume?.();
+      this.renderer.open();
+      this.handedOver = false;
+    }
+    this.add(
+      code === 0
+        ? { kind: "note", text: "Done.\n" }
+        : { kind: "error", text: `exit code ${code}\n` },
+      thread
+    );
+    await this.rememberCommand(thread, command, "(it used the full screen, so there is no output)", `Exit code: ${code}`);
+  }
+
+  private rememberCommand(
+    thread: Thread,
+    command: string,
+    output: string,
+    ending: string
+  ): Promise<void> {
+    thread.lastActivityAt = Date.now();
+    // Errors and totals come last, so keep the end
+    const kept =
+      output.length > MAX_REMEMBERED_OUTPUT ? `[…]\n${output.slice(-MAX_REMEMBERED_OUTPUT)}` : output;
+    return this.kernel.remember(
+      thread.id,
+      `I ran a command in ${process.cwd()}:\n<terminal>\n$ ${sanitize(command)}\n${kept.replace(/<\/?terminal>/gi, "")}\n</terminal>\n${ending}`
+    );
   }
 
   // ── Slash commands ───────────────────────────────────────────────────────

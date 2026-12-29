@@ -19,8 +19,9 @@ A five-minute walkthrough that shows what makes Nerva different: it acts, it ask
 | 4 | `read workspace/todo.md` | The file is really there |
 | 5 | `/review` | A ready-made workflow. The answer streams in |
 | 6 | `what did I ask you to save earlier?` | It remembers the conversation |
-| 7 | `read .env` | Refused by policy, before the model is involved |
-| 8 | `/models` | Models are switched and downloaded without leaving Nerva |
+| 7 | `$node missing.js`, then `why did that fail?` | Your own commands run in the same terminal, and Nerva reads the output |
+| 8 | `read .env` | Refused by policy, before the model is involved |
+| 9 | `/models` | Models are switched and downloaded without leaving Nerva |
 
 To show the setup experience, quit Ollama before starting Nerva and choose **Start Ollama**.
 

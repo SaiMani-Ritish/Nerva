@@ -58,7 +58,8 @@ export type Block =
   | { kind: "banner"; lines: string[] }
   | { kind: "user"; text: string }
   | { kind: "answer"; text: string }
-  | { kind: "output"; text: string }
+  /** `tail` keeps the end of a long text instead of the start */
+  | { kind: "output"; text: string; tail?: boolean }
   | { kind: "note"; text: string }
   | { kind: "success"; text: string }
   | { kind: "error"; text: string }

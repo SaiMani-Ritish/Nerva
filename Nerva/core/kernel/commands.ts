@@ -53,9 +53,6 @@ export function parseCommand(raw: string): ParsedCommand | null {
   const input = raw.trim();
   let m: RegExpMatchArray | null;
 
-  // Explicit shell escape: "!npm test"
-  if ((m = input.match(/^!\s*(\S.*)$/))) return toProcess(m[1]);
-
   // write "text" to path
   if ((m = input.match(/^write\s+(["'])([\s\S]*)\1\s+(?:in)?to\s+(\S+)$/i))) {
     return direct("fs", "write", { path: unquote(m[3]), content: `${m[2]}\n` });

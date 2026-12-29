@@ -69,9 +69,13 @@ function layoutBlock(block: Block, width: number): string[] {
       return indent(wrap(renderMarkdown(block.text), inner));
     case "output": {
       const all = block.text.split("\n");
-      const lines = indent(all.slice(0, MAX_OUTPUT_LINES).flatMap((line) => wrap(line, inner)));
       const hidden = all.length - MAX_OUTPUT_LINES;
-      return hidden > 0 ? [...lines, dim(`  … ${hidden} more lines`)] : lines;
+      const kept = block.tail ? all.slice(-MAX_OUTPUT_LINES) : all.slice(0, MAX_OUTPUT_LINES);
+      const lines = indent(kept.flatMap((line) => wrap(line, inner)));
+      if (hidden <= 0) return lines;
+      return block.tail
+        ? [dim(`  … ${hidden} earlier lines`), ...lines]
+        : [...lines, dim(`  … ${hidden} more lines`)];
     }
     case "note":
       return indent(wrap(block.text, inner).map(dim));

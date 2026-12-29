@@ -13,6 +13,8 @@ import {
 } from "./ollama-manager.js";
 
 export class OllamaSession {
+  /** Where Nerva read .env. The current folder can change later */
+  private readonly startFolder = process.cwd();
   readonly manager: OllamaManager;
   readonly adapter: OllamaAdapter;
   /** True once the server is up and the model is downloaded */
@@ -69,7 +71,7 @@ export class OllamaSession {
     }
     this.adapter.setBaseUrl(this.manager.getUrl());
     await saveSettings({ ollamaUrl: this.manager.getUrl() });
-    await updateEnvFile("OLLAMA_URL", this.manager.getUrl());
+    await updateEnvFile(this.startFolder, "OLLAMA_URL", this.manager.getUrl());
     return this.refresh();
   }
 
@@ -83,7 +85,7 @@ export class OllamaSession {
     this.adapter.setModel(name);
     this.ready = true;
     await saveSettings({ model: name });
-    await updateEnvFile("OLLAMA_MODEL", name);
+    await updateEnvFile(this.startFolder, "OLLAMA_MODEL", name);
     return name;
   }
 

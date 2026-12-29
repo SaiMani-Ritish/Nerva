@@ -20,6 +20,7 @@ interface Tool {
 |------|---------|
 | `index.ts` | Creates the tools from configuration |
 | `path-guard.ts` | The one place that decides which paths may be read or written |
+| `html.ts` | Turns a web page into readable text |
 | `exec.ts` | Splits command lines and finds programs, without a shell |
 
 A tool that takes a path must use the path guard. New operations need approval unless they are listed as read-only in `core/kernel/approvals.ts`.

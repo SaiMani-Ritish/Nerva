@@ -43,12 +43,12 @@ export async function saveSettings(changes: NervaSettings): Promise<void> {
 }
 
 /**
- * Environment variables override saved settings. If this folder's .env already
+ * Environment variables override saved settings. If the .env Nerva started with already
  * sets the variable, update it there too, or the new choice would be ignored
  * next time. Never creates a .env or adds to one.
  */
-export async function updateEnvFile(name: string, value: string): Promise<void> {
-  const file = path.join(process.cwd(), ".env");
+export async function updateEnvFile(folder: string, name: string, value: string): Promise<void> {
+  const file = path.join(folder, ".env");
   const content = await fs.readFile(file, "utf-8").catch(() => null);
   const line = new RegExp(`^${name}=.*$`, "m");
   if (content === null || !line.test(content)) return;

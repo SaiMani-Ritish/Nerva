@@ -93,6 +93,17 @@ describe("approvals", () => {
     }
   );
 
+  it("asks again after moving to another folder", async () => {
+    const { kernel, ask } = setup();
+    const handler = vi.fn(async () => "always" as const);
+    kernel.setApprovalHandler(handler);
+    await ask(write);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue("/elsewhere");
+    await ask(write);
+    cwd.mockRestore();
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
   it("never asks in readonly mode, and never writes", async () => {
     const { kernel, ask } = setup("readonly");
     const handler = vi.fn(async () => "allow" as const);
@@ -195,6 +206,14 @@ describe("conversation", () => {
     await ask("my name is Sam");
     await ask("who am I");
     expect(prompts[3]).toContain("my name is Sam");
+  });
+
+  it("knows about commands the user ran", async () => {
+    const { kernel, ask } = setup();
+    await kernel.remember("t", "I ran a command:\n<terminal>\n$ npm test\nExpected 2, got 3\n</terminal>");
+    replies = [CHAT, "It expected 2."];
+    await ask("why did that fail?");
+    expect(prompts[1]).toContain("Expected 2, got 3");
   });
 
   it("explains a missing connection", async () => {

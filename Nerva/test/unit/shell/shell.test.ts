@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "events";
-import { promises as fs } from "fs";
+import { existsSync, promises as fs } from "fs";
 import * as os from "os";
 import * as path from "path";
 import { stripAnsi, textLength } from "../../../apps/shell/ansi.js";
@@ -11,6 +11,12 @@ import { sanitize, wrap } from "../../../apps/shell/text.js";
 import type { View } from "../../../apps/shell/types.js";
 import type { ApprovalHandler } from "../../../core/kernel/approvals.js";
 
+const runAttached = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock("../../../apps/shell/terminal.js", async (original) => ({
+  ...(await original<typeof import("../../../apps/shell/terminal.js")>()),
+  runAttached,
+}));
+
 const ENTER = "\r";
 const ESC = "\x1b";
 
@@ -20,6 +26,7 @@ let input: EventEmitter;
 let written: string;
 let finished: Promise<void>;
 let approve: ApprovalHandler;
+let remember: ReturnType<typeof vi.fn>;
 let process_: ReturnType<typeof vi.fn>;
 let emit: (type: string, data: unknown) => void;
 let connection: Record<string, unknown> & { model: string; ready: boolean };
@@ -43,6 +50,7 @@ async function open(): Promise<void> {
     onEvent: (callback: (event: unknown) => void) =>
       (emit = (kind, data) => callback({ type: kind, data, timestamp: 0 })),
     process: process_,
+    remember,
   };
   shell = new NervaShell(kernel as never, {
     connection: connection as never,
@@ -57,6 +65,8 @@ async function open(): Promise<void> {
 
 beforeEach(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "nerva-shell-"));
+  remember = vi.fn(async () => undefined);
+  runAttached.mockClear();
   process_ = vi.fn(async () => reply("the answer"));
   status = { state: "running", url: "http://x", version: "1", models: [{ name: "gemma4:e4b", sizeBytes: 9e9 }] };
   connection = {
@@ -195,6 +205,86 @@ describe("connecting to Ollama", () => {
     await open();
     type("/connect 10.0.0.5" + ENTER);
     await vi.waitFor(() => expect(connection.connect).toHaveBeenCalledWith("10.0.0.5"));
+  });
+});
+
+describe("$ commands", () => {
+  const start = process.cwd();
+  let folder = start;
+  beforeEach(() => {
+    folder = start;
+    // Test workers can't really change folder
+    vi.spyOn(process, "cwd").mockImplementation(() => folder);
+    vi.spyOn(process, "chdir").mockImplementation((target) => {
+      if (!existsSync(target)) throw new Error("ENOENT");
+      folder = target;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("run in the user's shell, and Nerva keeps the output", async () => {
+    await open();
+    type("$ echo one && echo two" + ENTER);
+    await shows(/one\s+two/);
+    await vi.waitFor(() => expect(remember).toHaveBeenCalled());
+    expect(remember.mock.calls[0][1]).toMatch(/\$ echo one && echo two\none\ntwo\n<\/terminal>\nExit code: 0/);
+    expect(process_).not.toHaveBeenCalled();
+  });
+
+  it("show the exit code of a failure", async () => {
+    await open();
+    type("$echo oops >&2; exit 3" + ENTER);
+    await shows(/oops[\s\S]*exit code 3/);
+  });
+
+  it("run what was typed, not the highlighted suggestion", async () => {
+    await open();
+    type("$l");
+    expect(text()).toContain("$ls -la");
+    type(ENTER);
+    await shows(/› \$ l\s/);
+  });
+
+  it("complete with tab, up to the part to fill in", async () => {
+    await open();
+    type("$gre\t");
+    expect(text()).toContain("› $grep -rn");
+    expect(text()).not.toContain("› $grep -rn TEXT");
+  });
+
+  it("give full-screen programs the terminal and take it back", async () => {
+    let finish!: (code: number) => void;
+    runAttached.mockReturnValueOnce(new Promise<number>((resolve) => (finish = resolve)));
+    await open();
+    type("$vim notes.txt" + ENTER);
+    await vi.waitFor(() => expect(runAttached).toHaveBeenCalledWith("vim notes.txt"));
+    expect(input.listenerCount("data")).toBe(0);
+    const before = written.length;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(written.length).toBe(before); // Nothing drawn over vim
+    finish(0);
+    await shows("Done.");
+    expect(input.listenerCount("data")).toBe(1);
+  });
+
+  it("$$ hands over the terminal for any program and waits before returning", async () => {
+    await open();
+    type("$$ my-tool" + ENTER);
+    await vi.waitFor(() => expect(written).toContain("press any key"));
+    type("x");
+    await shows("Done.");
+    expect(runAttached).toHaveBeenCalledWith("my-tool");
+  });
+
+  it("cd changes the folder for Nerva too", async () => {
+    await open();
+    type(`$cd "${home}" && pwd` + ENTER);
+    await vi.waitFor(() => expect(remember).toHaveBeenCalledTimes(2));
+    expect(folder).toBe(path.resolve(home));
+    type("$cd -" + ENTER);
+    await vi.waitFor(() => expect(folder).toBe(start));
+    type("$cd nowhere" + ENTER);
+    await shows("No such folder");
   });
 });
 

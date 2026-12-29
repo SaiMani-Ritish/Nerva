@@ -16,7 +16,7 @@ list files in src/
 search for "TODO" in the codebase
 ```
 
-> Nerva reads anything in the folder you start it in, except hidden files and keys. It writes only to `workspace/`, `scratch/` and `examples/`. Add folders in `config/policies.yaml`.
+> Nerva reads anything in the folder you start it in, except hidden files and keys. `$cd` moves it to another folder. It writes only to `workspace/`, `scratch/` and `examples/`. Add folders in `config/policies.yaml`.
 
 ### 2. Web Requests (`web`)
 ```
@@ -28,10 +28,9 @@ search the web for "TypeScript best practices"
 ```
 run node --version
 execute npm --version
-!npm test
 ```
 
-> Nerva asks before running any command. Only programs in `commands.whitelist` in `config/policies.yaml` can run.
+> With `run`, Nerva runs the command and asks you first. To run one yourself, put `$` in front instead: see [Run your own commands](README.md#run-your-own-commands). Only programs in `commands.whitelist` in `config/policies.yaml` can run.
 
 ### 4. Git (`git`)
 ```

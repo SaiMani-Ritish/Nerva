@@ -5,6 +5,7 @@
 
 import * as dotenv from "dotenv";
 import { execFileSync } from "child_process";
+import * as path from "path";
 import * as readline from "readline";
 import { loadConfig, createLogger, LogLevel, type NervaConfig } from "../../core/config/index.js";
 import { NervaShell, getBannerString, setColorEnabled, colorize, fg } from "../../apps/shell/index.js";
@@ -133,7 +134,7 @@ async function createKernel(options: Options, session: OllamaSession) {
         tokenBudget,
         vectorStoreEnabled: true,
         summaryThreshold: 0.8,
-        loggerBasePath: "./scratch/transcripts",
+        loggerBasePath: path.resolve("./scratch/transcripts"),
       }),
     }
   );
